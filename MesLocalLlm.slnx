@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MesLocalLlm.Agents/MesLocalLlm.Agents.csproj" />
+    <Project Path="src/MesLocalLlm.Api/MesLocalLlm.Api.csproj" />
+    <Project Path="src/MesLocalLlm.Core/MesLocalLlm.Core.csproj" />
+    <Project Path="src/MesLocalLlm.Infrastructure/MesLocalLlm.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MesLocalLlm.Tests/MesLocalLlm.Tests.csproj" />
+  </Folder>
+</Solution>

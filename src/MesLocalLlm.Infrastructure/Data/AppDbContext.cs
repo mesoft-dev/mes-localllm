@@ -1,0 +1,78 @@
+using MesLocalLlm.Core.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace MesLocalLlm.Infrastructure.Data;
+
+public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+{
+    public DbSet<InsuranceDocument> Documents => Set<InsuranceDocument>();
+    public DbSet<AgentStepLog> AgentSteps => Set<AgentStepLog>();
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<SystemSettings> Settings => Set<SystemSettings>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        modelBuilder.Entity<InsuranceDocument>(entity =>
+        {
+            entity.ToTable("insurance_documents");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.FileName).HasMaxLength(260).IsRequired();
+            entity.Property(x => x.ContentType).HasMaxLength(120);
+            entity.Property(x => x.Sha256Hash).HasMaxLength(64);
+            entity.Property(x => x.PolicyNumber).HasMaxLength(64);
+            entity.Property(x => x.ClaimNumber).HasMaxLength(64);
+            entity.Property(x => x.TotalAmountTry).HasPrecision(18, 2);
+            entity.Property(x => x.Category).HasConversion<string>().HasMaxLength(40);
+            entity.Property(x => x.ComplianceStatus).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.RiskLevel).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.AppliedEgressPolicy).HasConversion<string>().HasMaxLength(30);
+
+            entity.HasIndex(x => x.UploadedAtUtc);
+            entity.HasIndex(x => x.Category);
+            entity.HasIndex(x => x.ComplianceStatus);
+            entity.HasIndex(x => x.PolicyNumber);
+        });
+
+        modelBuilder.Entity<AgentStepLog>(entity =>
+        {
+            entity.ToTable("agent_step_logs");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.AgentName).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.ModelName).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.ExecutionTarget).HasConversion<string>().HasMaxLength(30);
+
+            entity.HasOne(x => x.InsuranceDocument)
+                .WithMany(d => d.AgentSteps)
+                .HasForeignKey(x => x.InsuranceDocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(x => new { x.InsuranceDocumentId, x.StepOrder });
+        });
+
+        modelBuilder.Entity<AuditLog>(entity =>
+        {
+            entity.ToTable("audit_logs");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EventType).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.Severity).HasMaxLength(20).IsRequired();
+            entity.Property(x => x.Message).HasMaxLength(1000).IsRequired();
+            entity.HasIndex(x => x.CreatedAtUtc);
+            entity.HasIndex(x => x.DocumentId);
+        });
+
+        modelBuilder.Entity<SystemSettings>(entity =>
+        {
+            entity.ToTable("system_settings");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.LocalLlmEndpoint).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.LocalLlmModel).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.FrontierEndpoint).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.FrontierModel).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.FrontierApiKey).HasMaxLength(500);
+            entity.Property(x => x.DefaultEgressPolicy).HasConversion<string>().HasMaxLength(30);
+        });
+    }
+}

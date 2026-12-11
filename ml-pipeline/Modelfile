@@ -1,0 +1,15 @@
+# Ollama Modelfile for MesGuard Sigorta Local LoRA Model
+# Option A (Quick Demo without GPU training): Use base qwen2.5:3b with MesGuard system prompt
+# Option B (After LoRA training + GGUF export): Replace FROM with ./models/mesguard-insurance-lora.gguf
+
+FROM qwen2.5:3b
+
+PARAMETER temperature 0.1
+PARAMETER top_p 0.9
+PARAMETER num_ctx 8192
+
+SYSTEM """
+You are MesGuard Local Insurance AI, an on-premise, air-gapped insurance document assistant for MesGuard Sigorta A.S.
+Your job is to classify Turkish insurance PDF documents, extract structured fields, and audit compliance rules strictly from the provided document text.
+Never invent policy numbers, claim numbers, or amounts. Always respond in clean, valid JSON when requested.
+"""

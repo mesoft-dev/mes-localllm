@@ -1,0 +1,58 @@
+namespace MesLocalLlm.Core.Enums;
+
+public enum DocumentCategory
+{
+    Unknown = 0,
+    Policy = 1,
+    ClaimReport = 2,
+    DamageAssessment = 3,
+    RepairInvoice = 4,
+    HealthPreAuth = 5,
+    DisputeAppeal = 6
+}
+
+public enum ComplianceStatus
+{
+    Pending = 0,
+    Compliant = 1,
+    NeedsReview = 2,
+    NonCompliant = 3
+}
+
+public enum RiskLevel
+{
+    Low = 0,
+    Medium = 1,
+    High = 2,
+    Critical = 3
+}
+
+public enum ProcessingStatus
+{
+    Queued = 0,
+    Processing = 1,
+    Completed = 2,
+    Failed = 3
+}
+
+/// <summary>
+/// Controls whether document data is strictly kept on-premise (zero data egress)
+/// or allowed to escalate to a Frontier LLM via API key.
+/// </summary>
+public enum DataEgressPolicy
+{
+    /// <summary>100% local processing. Never sends any payload outside the local network.</summary>
+    LocalOnly = 0,
+
+    /// <summary>Allows Frontier escalation ONLY after PII (TCKN, IBAN, phone, email) is redacted.</summary>
+    RedactedFrontier = 1,
+
+    /// <summary>Allows full document escalation to Frontier LLM when explicitly requested.</summary>
+    AllowFrontier = 2
+}
+
+public enum ModelExecutionTarget
+{
+    LocalLlm = 0,
+    FrontierLlm = 1
+}

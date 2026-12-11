@@ -1,0 +1,64 @@
+using System.Text.RegularExpressions;
+using MesLocalLlm.Core.Interfaces;
+
+namespace MesLocalLlm.Infrastructure.Services;
+
+/// <summary>
+/// Redacts Turkish personal identifiable information (KVKK) before any optional Frontier LLM call.
+/// Covers: TCKN (11-digit ID), Turkish IBAN, Turkish phone numbers, and email addresses.
+/// </summary>
+public sealed partial class TurkishPiiRedactor : IPiiRedactor
+{
+    [GeneratedRegex(@"\bTR\d{2}(?:\s?\d{4}){5}\s?\d{2}\b", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex IbanRegex();
+
+    [GeneratedRegex(@"\b[1-9]\d{10}\b", RegexOptions.Compiled)]
+    private static partial Regex TcknRegex();
+
+    [GeneratedRegex(@"(?:\+90|0)\s?5\d{2}\s?\d{3}\s?\d{2}\s?\d{2}\b", RegexOptions.Compiled)]
+    private static partial Regex PhoneRegex();
+
+    [GeneratedRegex(@"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", RegexOptions.Compiled)]
+    private static partial Regex EmailRegex();
+
+    public PiiRedactionResult Redact(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return new PiiRedactionResult(string.Empty, 0, []);
+        }
+
+        var count = 0;
+        var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var result = IbanRegex().Replace(text, _ =>
+        {
+            count++;
+            types.Add("IBAN");
+            return "[REDACTED_IBAN]";
+        });
+
+        result = EmailRegex().Replace(result, _ =>
+        {
+            count++;
+            types.Add("EMAIL");
+            return "[REDACTED_EMAIL]";
+        });
+
+        result = PhoneRegex().Replace(result, _ =>
+        {
+            count++;
+            types.Add("PHONE");
+            return "[REDACTED_PHONE]";
+        });
+
+        result = TcknRegex().Replace(result, _ =>
+        {
+            count++;
+            types.Add("TCKN");
+            return "[REDACTED_TCKN]";
+        });
+
+        return new PiiRedactionResult(result, count, types.Order().ToList());
+    }
+}

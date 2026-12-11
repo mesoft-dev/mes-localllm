@@ -1,0 +1,100 @@
+using MesLocalLlm.Core.Enums;
+
+namespace MesLocalLlm.Core.DTOs;
+
+public sealed record DashboardSummaryDto(
+    int TotalDocuments,
+    int LocalOnlyDocuments,
+    int FrontierEscalatedDocuments,
+    int CompliantDocuments,
+    int FlaggedDocuments,
+    double ZeroEgressPercentage,
+    Dictionary<string, int> CategoryBreakdown);
+
+public sealed record DocumentListItemDto(
+    Guid Id,
+    string FileName,
+    string Category,
+    double ClassificationConfidence,
+    string? PolicyNumber,
+    string? ClaimNumber,
+    decimal? TotalAmountTry,
+    string ComplianceStatus,
+    string RiskLevel,
+    string Status,
+    bool DataLeftNetwork,
+    bool PiiDetected,
+    bool FrontierEscalationRecommended,
+    bool FrontierEscalationExecuted,
+    DateTimeOffset UploadedAtUtc,
+    DateTimeOffset? ProcessedAtUtc);
+
+public sealed record DocumentDetailDto(
+    Guid Id,
+    string FileName,
+    long FileSizeBytes,
+    int PageCount,
+    string Category,
+    double ClassificationConfidence,
+    string? PolicyNumber,
+    string? ClaimNumber,
+    decimal? TotalAmountTry,
+    string ComplianceStatus,
+    string RiskLevel,
+    string Status,
+    string? Summary,
+    IReadOnlyList<string> Findings,
+    string AppliedEgressPolicy,
+    bool DataLeftNetwork,
+    bool PiiDetected,
+    int PiiRedactedCount,
+    bool FrontierEscalationRecommended,
+    bool FrontierEscalationExecuted,
+    string? FrontierAnalysisSummary,
+    string ExtractedTextPreview,
+    DateTimeOffset UploadedAtUtc,
+    DateTimeOffset? ProcessedAtUtc,
+    IReadOnlyList<AgentStepLogDto> AgentSteps);
+
+public sealed record AgentStepLogDto(
+    Guid Id,
+    int StepOrder,
+    string AgentName,
+    string ExecutionTarget,
+    string ModelName,
+    bool DataLeftNetwork,
+    long DurationMs,
+    bool Succeeded,
+    string? ErrorMessage,
+    string OutputJson,
+    DateTimeOffset ExecutedAtUtc);
+
+public sealed record AuditLogDto(
+    Guid Id,
+    Guid? DocumentId,
+    string EventType,
+    string Severity,
+    string Message,
+    bool DataLeftNetwork,
+    string MetadataJson,
+    DateTimeOffset CreatedAtUtc);
+
+public sealed record SystemSettingsDto(
+    string LocalLlmEndpoint,
+    string LocalLlmModel,
+    bool FrontierEnabled,
+    string FrontierEndpoint,
+    string FrontierModel,
+    bool HasFrontierApiKey,
+    string? FrontierApiKeyMasked,
+    DataEgressPolicy DefaultEgressPolicy,
+    DateTimeOffset UpdatedAtUtc);
+
+public sealed record UpdateSystemSettingsRequest(
+    string LocalLlmEndpoint,
+    string LocalLlmModel,
+    bool FrontierEnabled,
+    string FrontierEndpoint,
+    string FrontierModel,
+    string? FrontierApiKey,
+    DataEgressPolicy DefaultEgressPolicy);

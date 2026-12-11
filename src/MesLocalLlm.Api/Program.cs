@@ -1,0 +1,327 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using MesLocalLlm.Agents;
+using MesLocalLlm.Core.DTOs;
+using MesLocalLlm.Core.Entities;
+using MesLocalLlm.Core.Enums;
+using MesLocalLlm.Core.Interfaces;
+using MesLocalLlm.Infrastructure;
+using MesLocalLlm.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddInsuranceAgents();
+
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("AdminUi", policy =>
+    {
+        policy.WithOrigins("http://localhost:5173", "http://localhost:3000")
+            .AllowAnyHeader()
+            .AllowAnyMethod();
+    });
+});
+
+var app = builder.Build();
+app.UseCors("AdminUi");
+
+// Ensure PostgreSQL schema exists on startup for frictionless local / Docker demo
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    try
+    {
+        await db.Database.EnsureCreatedAsync();
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogWarning(ex, "PostgreSQL is not reachable yet. Start Docker Compose (`docker compose up -d`).");
+    }
+}
+
+var api = app.MapGroup("/api");
+
+api.MapGet("/health", async (AppDbContext db, ISettingsService settingsService, CancellationToken ct) =>
+{
+    var dbHealthy = await db.Database.CanConnectAsync(ct);
+    var settings = dbHealthy ? await settingsService.GetSettingsAsync(ct) : null;
+    return Results.Ok(new
+    {
+        status = dbHealthy ? "healthy" : "degraded",
+        database = dbHealthy ? "connected" : "disconnected",
+        localModel = settings?.LocalLlmModel ?? "mesguard-insurance-lora",
+        defaultEgressPolicy = settings?.DefaultEgressPolicy.ToString() ?? "LocalOnly",
+        timestampUtc = DateTimeOffset.UtcNow
+    });
+});
+
+api.MapGet("/dashboard", async (AppDbContext db, CancellationToken ct) =>
+{
+    var docs = await db.Documents.AsNoTracking().ToListAsync(ct);
+    var total = docs.Count;
+    var localOnly = docs.Count(d => !d.DataLeftNetwork);
+    var frontierEscalated = docs.Count(d => d.DataLeftNetwork);
+    var compliant = docs.Count(d => d.ComplianceStatus == ComplianceStatus.Compliant);
+    var flagged = docs.Count(d => d.ComplianceStatus is ComplianceStatus.NeedsReview or ComplianceStatus.NonCompliant);
+    var zeroEgressPct = total == 0 ? 100.0 : Math.Round((double)localOnly / total * 100.0, 1);
+
+    var breakdown = docs
+        .GroupBy(d => d.Category.ToString())
+        .ToDictionary(g => g.Key, g => g.Count());
+
+    return Results.Ok(new DashboardSummaryDto(
+        total,
+        localOnly,
+        frontierEscalated,
+        compliant,
+        flagged,
+        zeroEgressPct,
+        breakdown));
+});
+
+api.MapGet("/documents", async (AppDbContext db, CancellationToken ct) =>
+{
+    var items = await db.Documents
+        .AsNoTracking()
+        .OrderByDescending(d => d.UploadedAtUtc)
+        .Select(d => new DocumentListItemDto(
+            d.Id,
+            d.FileName,
+            d.Category.ToString(),
+            d.ClassificationConfidence,
+            d.PolicyNumber,
+            d.ClaimNumber,
+            d.TotalAmountTry,
+            d.ComplianceStatus.ToString(),
+            d.RiskLevel.ToString(),
+            d.Status.ToString(),
+            d.DataLeftNetwork,
+            d.PiiDetected,
+            d.FrontierEscalationRecommended,
+            d.FrontierEscalationExecuted,
+            d.UploadedAtUtc,
+            d.ProcessedAtUtc))
+        .ToListAsync(ct);
+
+    return Results.Ok(items);
+});
+
+api.MapGet("/documents/{id:guid}", async (Guid id, AppDbContext db, CancellationToken ct) =>
+{
+    var doc = await db.Documents
+        .AsNoTracking()
+        .Include(d => d.AgentSteps.OrderBy(s => s.StepOrder))
+        .FirstOrDefaultAsync(d => d.Id == id, ct);
+
+    if (doc is null)
+    {
+        return Results.NotFound();
+    }
+
+    var findings = ParseFindings(doc.FindingsJson);
+    var preview = doc.ExtractedText.Length > 2000
+        ? doc.ExtractedText[..2000] + "..."
+        : doc.ExtractedText;
+
+    var dto = new DocumentDetailDto(
+        doc.Id,
+        doc.FileName,
+        doc.FileSizeBytes,
+        doc.PageCount,
+        doc.Category.ToString(),
+        doc.ClassificationConfidence,
+        doc.PolicyNumber,
+        doc.ClaimNumber,
+        doc.TotalAmountTry,
+        doc.ComplianceStatus.ToString(),
+        doc.RiskLevel.ToString(),
+        doc.Status.ToString(),
+        doc.Summary,
+        findings,
+        doc.AppliedEgressPolicy.ToString(),
+        doc.DataLeftNetwork,
+        doc.PiiDetected,
+        doc.PiiRedactedCount,
+        doc.FrontierEscalationRecommended,
+        doc.FrontierEscalationExecuted,
+        doc.FrontierAnalysisSummary,
+        preview,
+        doc.UploadedAtUtc,
+        doc.ProcessedAtUtc,
+        doc.AgentSteps.Select(s => new AgentStepLogDto(
+            s.Id,
+            s.StepOrder,
+            s.AgentName,
+            s.ExecutionTarget.ToString(),
+            s.ModelName,
+            s.DataLeftNetwork,
+            s.DurationMs,
+            s.Succeeded,
+            s.ErrorMessage,
+            s.OutputJson,
+            s.ExecutedAtUtc)).ToList());
+
+    return Results.Ok(dto);
+});
+
+api.MapPost("/documents/upload", async (
+    HttpRequest request,
+    IPdfTextExtractor pdfExtractor,
+    AppDbContext db,
+    IInsuranceAgentWorkflow workflow,
+    CancellationToken ct) =>
+{
+    if (!request.HasFormContentType)
+    {
+        return Results.BadRequest(new { error = "Expected multipart/form-data with a PDF file." });
+    }
+
+    var form = await request.ReadFormAsync(ct);
+    var file = form.Files.GetFile("file");
+    if (file is null || file.Length == 0)
+    {
+        return Results.BadRequest(new { error = "PDF file is required." });
+    }
+
+    if (!file.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+    {
+        return Results.BadRequest(new { error = "Only .pdf insurance documents are supported." });
+    }
+
+    var requestFrontier = bool.TryParse(form["requestFrontierEscalation"], out var rf) && rf;
+    DataEgressPolicy? overridePolicy = Enum.TryParse<DataEgressPolicy>(form["egressPolicy"], true, out var parsedPolicy)
+        ? parsedPolicy
+        : null;
+
+    await using var ms = new MemoryStream();
+    await file.CopyToAsync(ms, ct);
+    var bytes = ms.ToArray();
+    var sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    ms.Position = 0;
+    var extracted = pdfExtractor.Extract(ms);
+
+    var doc = new InsuranceDocument
+    {
+        FileName = Path.GetFileName(file.FileName),
+        ContentType = file.ContentType ?? "application/pdf",
+        FileSizeBytes = file.Length,
+        Sha256Hash = sha256,
+        ExtractedText = extracted.Text,
+        PageCount = extracted.PageCount,
+        Status = ProcessingStatus.Queued,
+        UploadedAtUtc = DateTimeOffset.UtcNow
+    };
+
+    db.Documents.Add(doc);
+    await db.SaveChangesAsync(ct);
+
+    var processed = await workflow.ProcessDocumentAsync(doc, requestFrontier, overridePolicy, ct);
+    return Results.Created($"/api/documents/{processed.Id}", new
+    {
+        processed.Id,
+        processed.FileName,
+        category = processed.Category.ToString(),
+        complianceStatus = processed.ComplianceStatus.ToString(),
+        riskLevel = processed.RiskLevel.ToString(),
+        processed.DataLeftNetwork,
+        processed.FrontierEscalationExecuted
+    });
+}).DisableAntiforgery();
+
+api.MapGet("/logs", async (AppDbContext db, int take = 100, CancellationToken ct = default) =>
+{
+    var limit = Math.Clamp(take, 1, 500);
+    var logs = await db.AuditLogs
+        .AsNoTracking()
+        .OrderByDescending(l => l.CreatedAtUtc)
+        .Take(limit)
+        .Select(l => new AuditLogDto(
+            l.Id,
+            l.DocumentId,
+            l.EventType,
+            l.Severity,
+            l.Message,
+            l.DataLeftNetwork,
+            l.MetadataJson,
+            l.CreatedAtUtc))
+        .ToListAsync(ct);
+
+    return Results.Ok(logs);
+});
+
+api.MapGet("/settings", async (ISettingsService settingsService, CancellationToken ct) =>
+{
+    var s = await settingsService.GetSettingsAsync(ct);
+    return Results.Ok(ToSettingsDto(s));
+});
+
+api.MapPut("/settings", async (
+    UpdateSystemSettingsRequest req,
+    ISettingsService settingsService,
+    AppDbContext db,
+    CancellationToken ct) =>
+{
+    var updated = await settingsService.UpdateSettingsAsync(new SystemSettings
+    {
+        LocalLlmEndpoint = req.LocalLlmEndpoint,
+        LocalLlmModel = req.LocalLlmModel,
+        FrontierEnabled = req.FrontierEnabled,
+        FrontierEndpoint = req.FrontierEndpoint,
+        FrontierModel = req.FrontierModel,
+        FrontierApiKey = req.FrontierApiKey,
+        DefaultEgressPolicy = req.DefaultEgressPolicy
+    }, ct);
+
+    db.AuditLogs.Add(new AuditLog
+    {
+        EventType = "SettingsUpdated",
+        Severity = "Info",
+        Message = $"Updated LLM governance settings. LocalModel={updated.LocalLlmModel}, DefaultPolicy={updated.DefaultEgressPolicy}, FrontierEnabled={updated.FrontierEnabled}.",
+        DataLeftNetwork = false,
+        MetadataJson = JsonSerializer.Serialize(new
+        {
+            updated.LocalLlmModel,
+            updated.FrontierEnabled,
+            policy = updated.DefaultEgressPolicy.ToString()
+        })
+    });
+    await db.SaveChangesAsync(ct);
+
+    return Results.Ok(ToSettingsDto(updated));
+});
+
+app.Run();
+
+static SystemSettingsDto ToSettingsDto(SystemSettings s)
+{
+    var hasKey = !string.IsNullOrWhiteSpace(s.FrontierApiKey);
+    var masked = hasKey && s.FrontierApiKey!.Length >= 8
+        ? $"{s.FrontierApiKey[..4]}...{s.FrontierApiKey[^4..]}"
+        : hasKey ? "****" : null;
+
+    return new SystemSettingsDto(
+        s.LocalLlmEndpoint,
+        s.LocalLlmModel,
+        s.FrontierEnabled,
+        s.FrontierEndpoint,
+        s.FrontierModel,
+        hasKey,
+        masked,
+        s.DefaultEgressPolicy,
+        s.UpdatedAtUtc);
+}
+
+static IReadOnlyList<string> ParseFindings(string findingsJson)
+{
+    try
+    {
+        return JsonSerializer.Deserialize<List<string>>(findingsJson) ?? [];
+    }
+    catch
+    {
+        return [];
+    }
+}

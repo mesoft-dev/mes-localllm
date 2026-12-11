@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+/* Modern Web Guidance: responsive-table */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(560px, 75vh);
+  container-type: inline-size;
+}
+
+.responsive-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.responsive-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+
+.responsive-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+}
+
+@container (width < 640px) {
+  .responsive-table,
+  .responsive-table thead,
+  .responsive-table tbody,
+  .responsive-table tr,
+  .responsive-table th,
+  .responsive-table td {
+    display: block;
+  }
+
+  .responsive-table thead {
+    display: none;
+  }
+
+  .responsive-table tbody tr {
+    margin-block-end: 1rem;
+    border: 1px solid rgb(51 65 85);
+    border-radius: 0.75rem;
+    overflow: hidden;
+  }
+
+  .responsive-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+  }
+
+  .responsive-table td::before {
+    content: attr(data-label) ": ";
+    font-weight: 600;
+    color: rgb(148 163 184);
+    margin-inline-end: 0.35rem;
+  }
+}
+
+/* Modern Web Guidance: native modal dialog */
+dialog.doc-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid rgb(51 65 85);
+  border-radius: 1rem;
+  background: rgb(15 23 42);
+  color: rgb(241 245 249);
+  max-inline-size: min(900px, 94vw);
+  max-block-size: 88vh;
+  inline-size: 100%;
+}
+
+dialog.doc-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.doc-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.doc-dialog::backdrop {
+  background: rgb(2 6 23 / 0.78);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}

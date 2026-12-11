@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MesLocalLlm.Core\MesLocalLlm.Core.csproj" />
+    <ProjectReference Include="..\MesLocalLlm.Infrastructure\MesLocalLlm.Infrastructure.csproj" />
+    <ProjectReference Include="..\MesLocalLlm.Agents\MesLocalLlm.Agents.csproj" />
+  </ItemGroup>
+</Project>

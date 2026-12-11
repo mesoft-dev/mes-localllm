@@ -1,0 +1,31 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.cache
+.vs/
+TestResults/
+
+# Node / Admin UI
+node_modules/
+admin-ui/dist/
+admin-ui/.vite/
+
+# Python / ML Pipeline
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+ml-pipeline/outputs/
+ml-pipeline/models/
+ml-pipeline/data/generated_pdfs/*.pdf
+!ml-pipeline/data/generated_pdfs/.gitkeep
+
+# Runtime & Secrets
+.env
+.env.local
+uploads/
+*.log
+.DS_Store
+Thumbs.db

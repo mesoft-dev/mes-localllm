@@ -1,0 +1,86 @@
+using MesLocalLlm.Core.Enums;
+
+namespace MesLocalLlm.Core.Entities;
+
+public sealed class InsuranceDocument
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string FileName { get; set; } = string.Empty;
+    public string ContentType { get; set; } = "application/pdf";
+    public long FileSizeBytes { get; set; }
+    public string Sha256Hash { get; set; } = string.Empty;
+    public string ExtractedText { get; set; } = string.Empty;
+    public int PageCount { get; set; }
+
+    // Classification & Audit Results
+    public DocumentCategory Category { get; set; } = DocumentCategory.Unknown;
+    public double ClassificationConfidence { get; set; }
+    public string? PolicyNumber { get; set; }
+    public string? ClaimNumber { get; set; }
+    public decimal? TotalAmountTry { get; set; }
+    public ComplianceStatus ComplianceStatus { get; set; } = ComplianceStatus.Pending;
+    public RiskLevel RiskLevel { get; set; } = RiskLevel.Low;
+    public string? Summary { get; set; }
+    public string FindingsJson { get; set; } = "[]";
+
+    // Privacy & Egress Governance
+    public ProcessingStatus Status { get; set; } = ProcessingStatus.Queued;
+    public DataEgressPolicy AppliedEgressPolicy { get; set; } = DataEgressPolicy.LocalOnly;
+    public bool DataLeftNetwork { get; set; }
+    public bool PiiDetected { get; set; }
+    public int PiiRedactedCount { get; set; }
+    public bool FrontierEscalationRecommended { get; set; }
+    public bool FrontierEscalationExecuted { get; set; }
+    public string? FrontierAnalysisSummary { get; set; }
+
+    public DateTimeOffset UploadedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? ProcessedAtUtc { get; set; }
+
+    public List<AgentStepLog> AgentSteps { get; set; } = [];
+}
+
+public sealed class AgentStepLog
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid InsuranceDocumentId { get; set; }
+    public InsuranceDocument? InsuranceDocument { get; set; }
+
+    public int StepOrder { get; set; }
+    public string AgentName { get; set; } = string.Empty;
+    public ModelExecutionTarget ExecutionTarget { get; set; } = ModelExecutionTarget.LocalLlm;
+    public string ModelName { get; set; } = string.Empty;
+    public bool DataLeftNetwork { get; set; }
+    public long DurationMs { get; set; }
+    public bool Succeeded { get; set; } = true;
+    public string? ErrorMessage { get; set; }
+    public string InputPreview { get; set; } = string.Empty;
+    public string OutputJson { get; set; } = string.Empty;
+    public DateTimeOffset ExecutedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class AuditLog
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid? DocumentId { get; set; }
+    public string EventType { get; set; } = string.Empty;
+    public string Severity { get; set; } = "Info";
+    public string Message { get; set; } = string.Empty;
+    public bool DataLeftNetwork { get; set; }
+    public string MetadataJson { get; set; } = "{}";
+    public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class SystemSettings
+{
+    public int Id { get; set; } = 1;
+    public string LocalLlmEndpoint { get; set; } = "http://localhost:11434/v1";
+    public string LocalLlmModel { get; set; } = "mesguard-insurance-lora";
+
+    public bool FrontierEnabled { get; set; } = false;
+    public string FrontierEndpoint { get; set; } = "https://api.openai.com/v1";
+    public string FrontierModel { get; set; } = "gpt-4o";
+    public string? FrontierApiKey { get; set; }
+
+    public DataEgressPolicy DefaultEgressPolicy { get; set; } = DataEgressPolicy.LocalOnly;
+    public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+}
