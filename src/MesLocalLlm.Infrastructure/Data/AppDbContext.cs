@@ -40,6 +40,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         {
             entity.ToTable("agent_step_logs");
             entity.HasKey(x => x.Id);
+            // Ids are assigned in code; without this EF treats new steps added via
+            // document.AgentSteps as existing rows and issues UPDATE instead of INSERT.
+            entity.Property(x => x.Id).ValueGeneratedNever();
             entity.Property(x => x.AgentName).HasMaxLength(100).IsRequired();
             entity.Property(x => x.ModelName).HasMaxLength(120).IsRequired();
             entity.Property(x => x.ExecutionTarget).HasConversion<string>().HasMaxLength(30);
