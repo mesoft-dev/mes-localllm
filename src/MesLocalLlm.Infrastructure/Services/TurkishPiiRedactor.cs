@@ -31,8 +31,15 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
     [GeneratedRegex(@"(?<![a-z])(?:sigortali(?: adi(?: soyadi)?)?|sigorta ettiren|hasta(?: adi(?: soyadi)?)?|ad[i]? soyad[i]?|eksper adi|musteri(?: adi)?|lehtar)[ \t]*:[ \t]*(?<value>\p{L}[\p{L} .'’‘-]{1,79})", RegexOptions.Multiline)]
     private static partial Regex NameFieldRegex();
 
-    [GeneratedRegex(@"(?<![a-z])(?:tani(?: kodu)?(?: \(icd-10\))?|teshis|talep edilen islem|hastane)[ \t]*:[ \t]*(?<value>[^|\r\n]{2,120}?)(?=[ \t]*(?:[|\r]|$))", RegexOptions.Multiline)]
+    [GeneratedRegex(@"(?<![a-z])(?:tani(?: kodu)?(?: \(icd-10\))?|teshis|talep edilen islem|hastane)[ \t]*:[ \t]*(?<value>[^|\r\n]{2,}?)(?=[ \t]*(?:[|\r]|$))", RegexOptions.Multiline)]
     private static partial Regex HealthFieldRegex();
+
+    // A line that starts a new field or page, so it does not continue the value above it.
+    [GeneratedRegex(@"^\s*(?:[\p{L} ()/.\-]{2,40}:|--- page )")]
+    private static partial Regex NewFieldLine();
+
+    // Second words that show the first one belonged to a label, as in "Police No" or "Hasar Dosya".
+    private static readonly HashSet<string> LabelSecondWords = ["no", "numarasi", "dosya", "kimlik", "kodu", "tarihi", "yeri"];
 
     // Words that start the next field when two fields share a line.
     private static readonly HashSet<string> NextFieldWords =
@@ -94,6 +101,7 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
         foreach (Match m in HealthFieldRegex().Matches(folded))
         {
             spans.Add((m.Groups["value"].Index, m.Groups["value"].Length, "HEALTH"));
+            spans.AddRange(WrappedLines(folded, m.Index + m.Length).Select(line => (line.Index, line.Length, "HEALTH")));
         }
 
         // A name found once is masked wherever it appears, whole or in part.
@@ -136,6 +144,30 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
         return result.Append(text, end, text.Length - end).ToString();
     }
 
+    /// <summary>The lines a wrapped value continues on, up to the next field, blank line or column break.</summary>
+    private static IEnumerable<(int Index, int Length)> WrappedLines(string folded, int valueEnd)
+    {
+        var newline = folded.IndexOf('\n', valueEnd);
+        if (newline < 0 || !string.IsNullOrWhiteSpace(folded[valueEnd..newline]))
+        {
+            yield break;
+        }
+
+        for (var start = newline + 1; start < folded.Length;)
+        {
+            var end = folded.IndexOf('\n', start);
+            end = end < 0 ? folded.Length : end;
+            var line = folded[start..end].TrimEnd();
+            if (line.Length == 0 || line.Contains('|') || NewFieldLine().IsMatch(line))
+            {
+                yield break;
+            }
+
+            yield return (start, line.Length);
+            start = end + 1;
+        }
+    }
+
     /// <summary>
     /// Cuts what follows a name label down to the name. It prefers masking too much to missing part of a name.
     /// </summary>
@@ -157,15 +189,23 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
 
         // Positions are kept so that the result is exactly the start of the captured value.
         var words = Regex.Matches(text, @"\S+").ToList();
-        var keep = words.FindIndex(w => NextFieldWords.Contains(w.Value));
+        var beforeLabel = !cut && folded.AsSpan(value.Index + value.Length).StartsWith(":");
+
+        // An empty field followed by the next one, as in "Sigortali: Police No: ...".
+        if (beforeLabel && words.Count > 0 && NextFieldWords.Contains(words[0].Value)
+            && (words.Count == 1 || NextFieldWords.Contains(words[1].Value) || LabelSecondWords.Contains(words[1].Value)))
+        {
+            return string.Empty;
+        }
+
+        // The first word is always part of the name: "Anne" is a field word and also a name.
+        var keep = words.Count > 1 ? words.FindIndex(1, w => NextFieldWords.Contains(w.Value)) : -1;
         if (keep < 0)
         {
             // Before an unknown label, at least the last word is not part of the name.
-            var beforeLabel = !cut && folded.AsSpan(value.Index + value.Length).StartsWith(":");
             keep = beforeLabel && words.Count > 1 ? words.Count - 1 : words.Count;
         }
 
-        keep = Math.Min(keep, 4);
         return keep == 0 ? string.Empty : text[..(words[keep - 1].Index + words[keep - 1].Length)].TrimEnd(' ', '.', '-', '\'');
     }
 }

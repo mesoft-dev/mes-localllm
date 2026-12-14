@@ -79,6 +79,12 @@ public sealed class DocumentFactsTests
     [InlineData("Eksper Imzasi: [EKSIK]", 1)]
     [InlineData("Eksper Imzasi:", 0)]
     [InlineData("Eksper Imzasi: ______", 0)]
+    [InlineData("Eksper Imza Durumu: EKSIK", 1)]
+    [InlineData("Eksper Imzasi EKSIK", 1)]
+    [InlineData("Eksper Imzasi ______", 0)]
+    [InlineData("Eksper Imzasi", 0)]
+    [InlineData("Eksper Imzasi (Islak): EKSIK", 1)]
+    [InlineData("Imza/Kase: yok", 1)]
     public void Read_OneUnsignedLine_KeepsTheMissingSignatureFinding(string line, int problems)
     {
         var facts = Read($"Sigortali Imzasi: Mevcut\n{line}");
@@ -103,6 +109,38 @@ public sealed class DocumentFactsTests
 
         Assert.Null(facts.AmountTry);
     }
+
+    [Fact]
+    public void Read_SeveralDifferentLimits_AreNotCompared()
+    {
+        var facts = Read("Ikame Arac Teminat Limiti: 5.000 TL\nTeminat Limiti: 1.450.000 TL\nTahmini Hasar Tutari: 42.500 TL");
+
+        Assert.Null(facts.CoverageLimitTry);
+        Assert.False(facts.AmountExceedsLimit);
+        Assert.False(facts.Disproves("Claimed amount exceeds the coverage limit", isPolicyDocument: false));
+    }
+
+    [Fact]
+    public void Read_UnreadableAmount_IsReported() =>
+        Assert.Contains("1,620,000.00", Assert.Single(Read("Genel Toplam: 1,620,000.00 TL").Problems));
+
+    [Fact]
+    public void Read_CompleteSignature_IsNotReportedMissing() => Assert.Empty(Read("Imza Durumu: Eksiksiz").Problems);
+
+    [Fact]
+    public void Read_AmountOverEveryLimit_IsReported()
+    {
+        var facts = Read("Ikame Arac Teminat Limiti: 5.000 TL\nTeminat Limiti: 1.450.000 TL\nGenel Toplam: 1.620.000 TL");
+
+        Assert.True(facts.AmountExceedsLimit);
+        Assert.Single(facts.Problems);
+    }
+
+    [Theory]
+    [InlineData("1.620.000,- TL")]
+    [InlineData("1 620 000 TL")]
+    public void Read_OtherWaysOfWritingAnAmount_AreNotSkippedSilently(string amount) =>
+        Assert.Single(Read($"Teminat Limiti: 1.450.000 TL\nGenel Toplam: {amount}").Problems);
 
     [Fact]
     public void Contains_RejectsNumbersTheDocumentDoesNotHave()

@@ -116,6 +116,13 @@ public sealed class InsuranceDocumentWorkflow(
             document.ProcessedAtUtc = DateTimeOffset.UtcNow;
             document.Status = ProcessingStatus.Completed;
             ApplyFlags(document, flags, suspicious: false);
+            if (requestFrontierEscalation)
+            {
+                AddAuditLog(document.Id, "FrontierEscalationSkipped", "Warning",
+                    "Frontier escalation skipped because the document has no readable text. Nothing was sent.",
+                    dataLeftNetwork: false, new { reason = "NoReadableText" });
+            }
+
             AddAuditLog(document.Id, "ManualReviewRequired", "Warning",
                 $"'{document.FileName}' has no readable text.", dataLeftNetwork: false, new { flags });
             await dbContext.SaveChangesAsync(cancellationToken);
@@ -136,7 +143,7 @@ public sealed class InsuranceDocumentWorkflow(
         }
 
         // Read by code from the whole text, including any part the model will not see.
-        var facts = DocumentFacts.Read(document.ExtractedText, DateOnly.FromDateTime(DateTime.UtcNow));
+        var facts = DocumentFacts.Read(document.ExtractedText, DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTime.UtcNow, "Europe/Istanbul")));
         flags.AddRange(facts.Problems);
 
         // A random tag keeps the document from closing its own section.
@@ -251,17 +258,21 @@ public sealed class InsuranceDocumentWorkflow(
             // A recommendation alone never sends data; the uploader has to ask for it.
             if (requestFrontierEscalation)
             {
+                // The verdict as it will be stored, so that the cloud is not told a flagged document is fine.
+                var verdict = "complianceStatus=unknown, riskLevel=unknown";
+                if (auditOutput is not null)
+                {
+                    var (finalStatus, finalRisk) = FinalVerdict(document, flags, suspicious, facts.AmountExceedsLimit);
+                    verdict = $"complianceStatus={finalStatus}, riskLevel={finalRisk}";
+                }
+
                 await TryExecuteFrontierEscalationAsync(
                     document,
                     settings,
                     appliedPolicy,
+                    verdict,
                     auditRaw,
                     cancellationToken);
-            }
-
-            if (facts.AmountExceedsLimit && document.RiskLevel < RiskLevel.High)
-            {
-                document.RiskLevel = RiskLevel.High;
             }
 
             if (auditOutput is null)
@@ -270,6 +281,10 @@ public sealed class InsuranceDocumentWorkflow(
             }
 
             // Applied last so that no model answer can override them.
+            if (facts.AmountExceedsLimit && document.RiskLevel < RiskLevel.High)
+            {
+                document.RiskLevel = RiskLevel.High;
+            }
             ApplyFlags(document, flags, suspicious);
             if (flags.Count > 0)
             {
@@ -312,6 +327,7 @@ public sealed class InsuranceDocumentWorkflow(
         InsuranceDocument document,
         SystemSettings settings,
         DataEgressPolicy appliedPolicy,
+        string localVerdict,
         string localAuditRaw,
         CancellationToken cancellationToken)
     {
@@ -338,9 +354,7 @@ public sealed class InsuranceDocumentWorkflow(
 
         // The local audit's free text can repeat or translate names and health details, which masking
         // cannot reliably find. Under redaction only its fixed-value results are sent.
-        var auditText = redact
-            ? $"complianceStatus={document.ComplianceStatus}, riskLevel={document.RiskLevel}"
-            : localAuditRaw;
+        var auditText = redact ? localVerdict : $"{localVerdict}\n{localAuditRaw}";
 
         var tag = $"document-{Guid.NewGuid():N}";
         var frontierPrompt = $"""
@@ -410,6 +424,31 @@ public sealed class InsuranceDocumentWorkflow(
     private static string? KeepIfInDocument(string? value, string documentText) =>
         !string.IsNullOrWhiteSpace(value) && DocumentFacts.Contains(documentText, value) ? value : null;
 
+    /// <summary>The verdict after the checks made by code, which only ever make it stricter.</summary>
+    private static (ComplianceStatus Status, RiskLevel Risk) FinalVerdict(
+        InsuranceDocument document, List<string> flags, bool suspicious, bool amountExceedsLimit)
+    {
+        var status = document.ComplianceStatus;
+        var risk = document.RiskLevel;
+        if (flags.Count > 0)
+        {
+            if (status is ComplianceStatus.Pending or ComplianceStatus.Compliant)
+            {
+                status = ComplianceStatus.NeedsReview;
+            }
+
+            var minimumRisk = suspicious ? RiskLevel.High : RiskLevel.Medium;
+            risk = risk < minimumRisk ? minimumRisk : risk;
+        }
+
+        if (amountExceedsLimit && risk < RiskLevel.High)
+        {
+            risk = RiskLevel.High;
+        }
+
+        return (status, risk);
+    }
+
     private static void ApplyFlags(InsuranceDocument document, List<string> flags, bool suspicious)
     {
         if (flags.Count == 0)
@@ -417,16 +456,7 @@ public sealed class InsuranceDocumentWorkflow(
             return;
         }
 
-        if (document.ComplianceStatus is ComplianceStatus.Pending or ComplianceStatus.Compliant)
-        {
-            document.ComplianceStatus = ComplianceStatus.NeedsReview;
-        }
-
-        var minimumRisk = suspicious ? RiskLevel.High : RiskLevel.Medium;
-        if (document.RiskLevel < minimumRisk)
-        {
-            document.RiskLevel = minimumRisk;
-        }
+        (document.ComplianceStatus, document.RiskLevel) = FinalVerdict(document, flags, suspicious, amountExceedsLimit: false);
 
         var findings = JsonSerializer.Deserialize<List<string>>(document.FindingsJson) ?? [];
         document.FindingsJson = JsonSerializer.Serialize(flags.Concat(findings));

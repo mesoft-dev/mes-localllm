@@ -44,6 +44,37 @@ public sealed class TurkishPiiRedactorTests
     }
 
     [Fact]
+    public void Redact_MasksLongHealthLine()
+    {
+        var diagnosis = string.Join(' ', Enumerable.Repeat("bel agrisi", 20));
+
+        var result = _redactor.Redact($"Teshis: {diagnosis}").RedactedText;
+
+        Assert.Equal("Teshis: [REDACTED_HEALTH]", result);
+    }
+
+    [Theory]
+    [InlineData("Sigortali: Ayse Nur Fatma Yilmaz Kaya", "Kaya")]
+    [InlineData("Sigortali: Anne Smith", "Smith")]
+    [InlineData("Sigortali: Ahmet yilmaz", "yilmaz")]
+    public void Redact_MasksEveryPartOfAName(string input, string secret) =>
+        Assert.DoesNotContain(secret, _redactor.Redact(input).RedactedText);
+
+    [Fact]
+    public void Redact_MasksWrappedHealthLines_UpToTheNextField()
+    {
+        var result = _redactor.Redact("Teshis: Lomber disk hernisi,\nsag bacakta his kaybi\nTarih: 11.03.2026").RedactedText;
+
+        Assert.Equal("Teshis: [REDACTED_HEALTH]\n[REDACTED_HEALTH]\nTarih: 11.03.2026", result);
+    }
+
+    [Theory]
+    [InlineData("Sigortali: Police No: MSG-1\nPolice kapsami", "Police kapsami")]
+    [InlineData("Musteri: Hasar Dosya No: 1\nHasar ozeti", "Hasar ozeti")]
+    public void Redact_LeavesOrdinaryWords(string input, string kept) =>
+        Assert.Contains(kept, _redactor.Redact(input).RedactedText);
+
+    [Fact]
     public void Redact_MasksTcknIbanPhoneAndEmail()
     {
         const string input = """
