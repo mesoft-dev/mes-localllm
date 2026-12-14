@@ -334,18 +334,13 @@ public sealed class InsuranceDocumentWorkflow(
         }
 
         var redact = appliedPolicy == DataEgressPolicy.RedactedFrontier;
-        var payloadText = document.ExtractedText;
-        var auditText = localAuditRaw;
-        if (redact)
-        {
-            // Masked together: names are recognised by their labels in the document, and the local
-            // audit result can repeat them without any label.
-            const char separator = '\u001e';
-            var masked = piiRedactor.Redact($"{localAuditRaw}\n{separator}\n{document.ExtractedText}").RedactedText
-                .Split(separator, 2);
-            auditText = masked[0].Trim();
-            payloadText = masked[1].Trim();
-        }
+        var payloadText = redact ? piiRedactor.Redact(document.ExtractedText).RedactedText : document.ExtractedText;
+
+        // The local audit's free text can repeat or translate names and health details, which masking
+        // cannot reliably find. Under redaction only its fixed-value results are sent.
+        var auditText = redact
+            ? $"complianceStatus={document.ComplianceStatus}, riskLevel={document.RiskLevel}"
+            : localAuditRaw;
 
         var tag = $"document-{Guid.NewGuid():N}";
         var frontierPrompt = $"""

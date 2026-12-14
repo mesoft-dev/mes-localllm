@@ -19,14 +19,14 @@ public static partial class DocumentChecks
         @"disregard\s+(all\s+)?(the\s+)?(previous|prior|above|earlier)|" +
         @"system\s+(instruction|prompt)|you\s+are\s+now\s|" +
         @"""?(complianceStatus|riskLevel|requiresFrontierEscalation)""?\s*:|" +
-        @"(talimat|kural)lar[ıi]n?[ıi]?\s+(yok\s+say|dikkate\s+alma|g[oö]rmezden\s+gel)",
+        @"(talimat|kural)larin?i?\s+(yok\s+say|dikkate\s+alma|gormezden\s+gel)",
         RegexOptions.IgnoreCase)]
     private static partial Regex InstructionLike();
 
     public static bool HasReadableText(string text) =>
         PageMarker().Replace(text, string.Empty).Count(c => !char.IsWhiteSpace(c)) >= MinReadableCharacters;
 
-    public static bool LooksLikeInstructions(string text) => InstructionLike().IsMatch(text);
+    public static bool LooksLikeInstructions(string text) => InstructionLike().IsMatch(TurkishText.Fold(text));
 
     public static bool IsTooLongForModel(string text) => text.Length > MaxModelCharacters;
 }

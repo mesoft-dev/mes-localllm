@@ -75,6 +75,35 @@ public sealed class DocumentFactsTests
     [InlineData("Olay Tarihi: 01.01.2030")]
     public void Read_BadDates_AreReported(string text) => Assert.Single(Read(text).Problems);
 
+    [Theory]
+    [InlineData("Eksper Imzasi: [EKSIK]", 1)]
+    [InlineData("Eksper Imzasi:", 0)]
+    [InlineData("Eksper Imzasi: ______", 0)]
+    public void Read_OneUnsignedLine_KeepsTheMissingSignatureFinding(string line, int problems)
+    {
+        var facts = Read($"Sigortali Imzasi: Mevcut\n{line}");
+
+        Assert.False(facts.IsSigned);
+        Assert.Equal(problems, facts.Problems.Count);
+        Assert.False(facts.Disproves("Missing adjuster signature", isPolicyDocument: false));
+    }
+
+    [Theory]
+    [InlineData("Toplam Tutar: 900.000 TL\nPrim Tutari: 24.800 TL\nTeminat Limiti: 500.000 TL")]
+    [InlineData("Tahmini Hasar Tutari: 900.000 TL\nTeminat Bedeli: 500.000 TL")]
+    public void Disproves_KeepsOverLimitFinding_WhenItCannotBeProvedWrong(string text) =>
+        Assert.False(Read(text).Disproves("Claimed amount exceeds the coverage limit", isPolicyDocument: false));
+
+    [Theory]
+    [InlineData("42500.50")]
+    [InlineData("54,000.00")]
+    public void Read_NonTurkishNumber_IsLeftUnread(string amount)
+    {
+        var facts = Read($"Genel Toplam: {amount} TL\nPrim Tutari: 100 TL");
+
+        Assert.Null(facts.AmountTry);
+    }
+
     [Fact]
     public void Contains_RejectsNumbersTheDocumentDoesNotHave()
     {

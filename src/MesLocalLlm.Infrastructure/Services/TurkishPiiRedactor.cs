@@ -28,11 +28,19 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
     private static partial Regex EmailRegex();
 
     // Matched against accent-folded text; "value" is what gets masked.
-    [GeneratedRegex(@"(?<![a-z])(?:sigortali(?: adi(?: soyadi)?)?|sigorta ettiren|hasta(?: adi(?: soyadi)?)?|ad[i]? soyad[i]?|eksper adi|musteri(?: adi)?|lehtar)[ \t]*:[ \t]*(?<value>[a-z][a-z .'-]{1,59}?)(?=[ \t]*(?:[|;,(\[\d]|tckn|telefon|\r|$))", RegexOptions.Multiline)]
+    [GeneratedRegex(@"(?<![a-z])(?:sigortali(?: adi(?: soyadi)?)?|sigorta ettiren|hasta(?: adi(?: soyadi)?)?|ad[i]? soyad[i]?|eksper adi|musteri(?: adi)?|lehtar)[ \t]*:[ \t]*(?<value>\p{L}[\p{L} .'’‘-]{1,79})", RegexOptions.Multiline)]
     private static partial Regex NameFieldRegex();
 
     [GeneratedRegex(@"(?<![a-z])(?:tani(?: kodu)?(?: \(icd-10\))?|teshis|talep edilen islem|hastane)[ \t]*:[ \t]*(?<value>[^|\r\n]{2,120}?)(?=[ \t]*(?:[|\r]|$))", RegexOptions.Multiline)]
     private static partial Regex HealthFieldRegex();
+
+    // Words that start the next field when two fields share a line.
+    private static readonly HashSet<string> NextFieldWords =
+    [
+        "tc", "t.c", "t.c.", "tckn", "kimlik", "telefon", "tel", "gsm", "cep", "adres", "adresi", "e-posta", "eposta",
+        "email", "e-mail", "iban", "police", "plaka", "dogum", "vergi", "vkn", "imza", "imzasi", "tarih", "tarihi",
+        "hasar", "musteri", "sigortali", "hasta", "baba", "anne", "meslek", "cinsiyet", "uyruk", "lisans", "no"
+    ];
 
     public PiiRedactionResult Redact(string text)
     {
@@ -89,11 +97,22 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
         }
 
         // A name found once is masked wherever it appears, whole or in part.
-        var names = NameFieldRegex().Matches(folded).Select(m => m.Groups["value"].Value.Trim()).ToList();
+        var names = new List<string>();
+        foreach (Match m in NameFieldRegex().Matches(folded))
+        {
+            var found = ReadName(folded, m.Groups["value"]);
+            if (found.Length >= 2)
+            {
+                // Masked here even if glued to the next label, which the search below would not match.
+                spans.Add((m.Groups["value"].Index, found.Length, "NAME"));
+                names.Add(found);
+            }
+        }
+
         var parts = names.SelectMany(n => n.Split(' ', StringSplitOptions.RemoveEmptyEntries)).Where(p => p.Length >= 3);
         foreach (var name in names.Concat(parts).Distinct().OrderByDescending(n => n.Length))
         {
-            foreach (Match m in Regex.Matches(folded, $@"(?<![a-z]){Regex.Escape(name)}(?![a-z])"))
+            foreach (Match m in Regex.Matches(folded, $@"(?<!\p{{L}}){Regex.Escape(name)}(?!\p{{L}})"))
             {
                 spans.Add((m.Index, m.Length, "NAME"));
             }
@@ -115,5 +134,38 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
         }
 
         return result.Append(text, end, text.Length - end).ToString();
+    }
+
+    /// <summary>
+    /// Cuts what follows a name label down to the name. It prefers masking too much to missing part of a name.
+    /// </summary>
+    private static string ReadName(string folded, Group value)
+    {
+        var text = value.Value;
+
+        // PDF text can glue the next label onto the name.
+        var cut = false;
+        foreach (var glued in new[] { "tckn", "telefon" })
+        {
+            var at = text.IndexOf(glued, StringComparison.Ordinal);
+            if (at >= 0)
+            {
+                text = text[..at];
+                cut = true;
+            }
+        }
+
+        // Positions are kept so that the result is exactly the start of the captured value.
+        var words = Regex.Matches(text, @"\S+").ToList();
+        var keep = words.FindIndex(w => NextFieldWords.Contains(w.Value));
+        if (keep < 0)
+        {
+            // Before an unknown label, at least the last word is not part of the name.
+            var beforeLabel = !cut && folded.AsSpan(value.Index + value.Length).StartsWith(":");
+            keep = beforeLabel && words.Count > 1 ? words.Count - 1 : words.Count;
+        }
+
+        keep = Math.Min(keep, 4);
+        return keep == 0 ? string.Empty : text[..(words[keep - 1].Index + words[keep - 1].Length)].TrimEnd(' ', '.', '-', '\'');
     }
 }

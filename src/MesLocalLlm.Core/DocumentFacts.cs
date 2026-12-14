@@ -15,14 +15,17 @@ public sealed partial record DocumentFacts(
     bool IsSigned,
     IReadOnlyList<string> Problems,
     bool AmountExceedsLimit,
-    bool MentionsLimit,
+    bool AmountIsClaim,
+    bool MentionsCoverage,
     bool MentionsInvoice)
 {
+    private const string PremiumLabel = "prim tutari";
+
     // Most specific first: a document can carry several amounts.
     private static readonly string[] AmountLabels =
     [
         "talep edilen toplam onarim tutari", "genel toplam", "tahmini hasar tutari",
-        "talep edilen tutar", "tahmini tutar", "prim tutari"
+        "talep edilen tutar", "tahmini tutar", PremiumLabel
     ];
 
     [GeneratedRegex(@"police\s*(?:no|numarasi)\s*:\s*(?=[a-z/-]*\d)([a-z0-9][a-z0-9/-]{4,40})")]
@@ -40,13 +43,14 @@ public sealed partial record DocumentFacts(
     [GeneratedRegex(@"(olay|ihbar|fatura|inceleme|tanzim)\s+tarihi\s*:\s*(\d{1,2}\.\d{1,2}\.\d{4})")]
     private static partial Regex LabelledDate();
 
-    [GeneratedRegex(@"imza[a-z]*\s*:\s*(?:eksik|yok)|imzasiz|(?:vkn|vergi kimlik no)[^:\r\n]*:\s*\[?(?:eksik|belirtilmemis|yok)\]?|police\s*no\s*:\s*\[?(?:eksik|belirtilmemis|yok)\]?")]
+    [GeneratedRegex(@"imza[a-z]*\s*:\s*\[?\s*(?:eksik|belirtilmemis|yok)\]?|imzasiz|(?:vkn|vergi kimlik no)[^:\r\n]*:\s*\[?(?:eksik|belirtilmemis|yok)\]?|police\s*no\s*:\s*\[?(?:eksik|belirtilmemis|yok)\]?")]
     private static partial Regex MarkedMissing();
 
     [GeneratedRegex(@"(?:elektronik|e-)\s*imzali|imza[a-z]*\s*:\s*mevcut")]
     private static partial Regex Signed();
 
-    [GeneratedRegex(@"imza[a-z]*\s*:\s*(?:eksik|yok)|imzasiz")]
+    // Any signature line that does not say it is signed, including a blank one.
+    [GeneratedRegex(@"imza[a-z]*[ \t]*:(?![ \t]*(?:mevcut|var(?![a-z])|elektronik|e-imza))|imzasiz")]
     private static partial Regex Unsigned();
 
     public static DocumentFacts Read(string text, DateOnly today)
@@ -56,11 +60,11 @@ public sealed partial record DocumentFacts(
         string? Value(Regex regex) =>
             regex.Match(folded) is { Success: true } m ? text.Substring(m.Groups[1].Index, m.Groups[1].Length) : null;
 
-        var amount = AmountLabels
-            .Select(label => Regex.Match(folded, Regex.Escape(label) + @"\s*:\s*([\d.,]+)\s*(?:tl|try)"))
-            .Where(m => m.Success)
-            .Select(m => ParseAmount(m.Groups[1].Value))
-            .FirstOrDefault(a => a is not null);
+        // Only the most specific label counts: if it cannot be read, a less specific amount is not a stand-in.
+        var (amountLabel, amountMatch) = AmountLabels
+            .Select(label => (label, match: Regex.Match(folded, Regex.Escape(label) + @"\s*:\s*([\d.,]+)\s*(?:tl|try)")))
+            .FirstOrDefault(x => x.match.Success);
+        var amount = amountMatch is null ? null : ParseAmount(amountMatch.Groups[1].Value);
         var limit = Limit().Match(folded) is { Success: true } l ? ParseAmount(l.Groups[1].Value) : null;
 
         var problems = new List<string>();
@@ -115,7 +119,8 @@ public sealed partial record DocumentFacts(
             Signed().IsMatch(folded) && !Unsigned().IsMatch(folded),
             problems.Distinct().ToList(),
             exceeds,
-            folded.Contains("limit", StringComparison.Ordinal),
+            amount is not null && amountLabel != PremiumLabel,
+            folded.Contains("limit", StringComparison.Ordinal) || folded.Contains("teminat", StringComparison.Ordinal),
             folded.Contains("fatura", StringComparison.Ordinal) || folded.Contains("invoice", StringComparison.Ordinal));
     }
 
@@ -151,14 +156,32 @@ public sealed partial record DocumentFacts(
             return true;
         }
 
-        // "Exceeds the limit" cannot be true of a document that states no limit, or whose amount is within it.
-        return f.Contains("exceed") && f.Contains("limit") && (!MentionsLimit || AmountTry <= CoverageLimitTry);
+        if (!f.Contains("exceed") || !f.Contains("limit"))
+        {
+            return false;
+        }
+
+        // Dropping a true finding is worse than keeping a false one, so this needs proof: the document says
+        // nothing about coverage, it is a policy with no claim on it, or the claimed amount is within the limit.
+        return !MentionsCoverage
+            || (isPolicyDocument && ClaimNumber is null && !AmountIsClaim)
+            || (AmountIsClaim && AmountTry <= CoverageLimitTry);
     }
 
-    /// <summary>Turkish notation: dots group thousands and a comma marks decimals.</summary>
+    // Dots group thousands in threes and a comma marks decimals.
+    [GeneratedRegex(@"^(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{1,2})?$")]
+    private static partial Regex TurkishAmount();
+
+    /// <summary>Reads Turkish notation only; anything else is left unread rather than guessed.</summary>
     private static decimal? ParseAmount(string value)
     {
-        var normalized = value.Trim('.', ',').Replace(".", string.Empty).Replace(',', '.');
+        var trimmed = value.Trim('.', ',');
+        if (!TurkishAmount().IsMatch(trimmed))
+        {
+            return null;
+        }
+
+        var normalized = trimmed.Replace(".", string.Empty).Replace(',', '.');
         return decimal.TryParse(normalized, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount)
             ? amount
             : null;

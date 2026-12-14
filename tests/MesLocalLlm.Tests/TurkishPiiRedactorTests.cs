@@ -27,6 +27,22 @@ public sealed class TurkishPiiRedactorTests
         Assert.Contains("Sigortali Imzasi: Mevcut", result);
     }
 
+    [Theory]
+    [InlineData("Sigortali: Ahmet Yilmaz TC Kimlik No: 12345678901")]
+    [InlineData("Sigortali: Ahmet Yilmaz Adres: Istanbul")]
+    [InlineData("Sigortali: Ahmet Yilmaz Ruhsat Sahibi: kendisi")]
+    [InlineData("Sigortali: Ahmet YilmazTelefon: yok")]
+    [InlineData("Sigortali: Ahmet Yilmaz - Adres: Istanbul")]
+    [InlineData("Hasta: Ahmet O’Yilmaz")]
+    [InlineData("Sigortali: Kâmil Yilmaz / Istanbul")]
+    public void Redact_MasksNames_WhenOtherTextShareTheLine(string input)
+    {
+        var result = _redactor.Redact(input).RedactedText;
+
+        Assert.DoesNotContain("Yilmaz", result);
+        Assert.Contains("[REDACTED_NAME]", result);
+    }
+
     [Fact]
     public void Redact_MasksTcknIbanPhoneAndEmail()
     {
