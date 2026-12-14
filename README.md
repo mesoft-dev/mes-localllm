@@ -76,11 +76,38 @@ mes-localllm/
 | **`RedactedFrontier`** | Yes | Opt-In (Masked Payload) | **Mandatory before call** | Only redacted summary/text |
 | **`AllowFrontier`** | Yes | Opt-In (Full Payload) | Logged | Only when explicitly requested |
 
+- **Nothing is sent automatically.** A Frontier model is called only when the upload requests it, even if the local auditor recommends escalation.
+- **The default policy is the ceiling.** An upload can choose a stricter policy, not a looser one.
+- **The local endpoint must be local:** this computer, a private-network address or a local host name.
+- **Changing the Frontier endpoint clears the saved API key**, so enter it again.
+- **Masking is limited** to TCKN, IBAN, phone numbers and email addresses. Names and health details are **not** masked.
+- **There is no authentication.** Keep the API bound to `localhost`, or put it behind your own access control.
+
+### When a document is sent to manual review
+
+These checks do not depend on the model, and they override its verdict (`Compliant` becomes `NeedsReview`):
+
+- The PDF has no readable text, such as a scan. There is no OCR.
+- The text reads like instructions to the AI. This is a heuristic and **will not catch every attempt**, so a person should approve a verdict before money moves.
+- The document is longer than 8,000 characters. The local model only checks the first part.
+- The same file was uploaded before.
+- The model's answer could not be read.
+
 ---
 
 ## Quick Start
 
-### 1. Start PostgreSQL & Ollama (Docker Compose)
+### Prerequisites
+
+- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- [Node.js](https://nodejs.org) 20 or newer
+- Either [Docker Desktop](https://www.docker.com/products/docker-desktop/) (option A), or PostgreSQL 17 and [Ollama](https://ollama.com/download) installed directly (option B)
+- Python 3.10 or newer, to generate the sample PDFs
+- Several GB of free disk space for the runtimes, packages and the ~2 GB model
+
+### 1A. Start PostgreSQL & Ollama (Docker Compose)
+
+Make sure Docker Desktop is running first.
 
 ```bash
 cp .env.example .env
@@ -95,7 +122,54 @@ docker cp ml-pipeline/Modelfile mes-localllm-ollama:/tmp/Modelfile
 docker exec -it mes-localllm-ollama ollama create mesguard-insurance-lora -f /tmp/Modelfile
 ```
 
-*(Optional)* To run the full **QLoRA fine-tuning pipeline** and generate the 6 Turkish sample PDFs, see [ml-pipeline/README.md](ml-pipeline/README.md).
+### 1B. Without Docker (Windows, PowerShell)
+
+Use this if you can't run Docker, or if you have an **AMD GPU**: the Docker Compose setup doesn't use it, while a native Ollama install can (tested on a Radeon RX 7600).
+
+The steps below use portable copies, so everything can live on a drive of your choice. Change `D:\tools` to suit you.
+
+1. Download and extract:
+   - [PostgreSQL 17 Windows binaries (zip)](https://www.enterprisedb.com/download-postgresql-binaries) into `D:\tools\postgresql-17`, so that `D:\tools\postgresql-17\bin` exists.
+   - From [Ollama releases](https://github.com/ollama/ollama/releases/latest), `ollama-windows-amd64.zip` into `D:\tools\ollama`. **AMD GPU:** also extract `ollama-windows-amd64-rocm.zip` into the same folder.
+
+2. Create and start the database. When asked for a password, use the one in `src/MesLocalLlm.Api/appsettings.json`:
+
+   ```powershell
+   $pg = "D:\tools\postgresql-17\bin"
+   & "$pg\initdb.exe" -D D:\tools\postgresql-data -U mesoft -W -A scram-sha-256 -E UTF8 --locale=C
+   & "$pg\pg_ctl.exe" start -D D:\tools\postgresql-data -l D:\tools\postgresql.log
+   & "$pg\createdb.exe" -h localhost -U mesoft mes_localllm
+   ```
+
+3. Start Ollama and leave this window open. Models go to your user profile on `C:` unless you set `OLLAMA_MODELS`:
+
+   ```powershell
+   $env:OLLAMA_MODELS = "D:\tools\ollama-models"
+   D:\tools\ollama\ollama.exe serve
+   ```
+
+4. In a second window, from the repository root, download the base model and register the MesGuard model:
+
+   ```powershell
+   D:\tools\ollama\ollama.exe pull qwen2.5:3b
+   D:\tools\ollama\ollama.exe create mesguard-insurance-lora -f ml-pipeline/Modelfile
+   ```
+
+After a reboot, repeat only the `pg_ctl.exe start` command and step 3.
+
+### Generate the sample PDFs
+
+The demo only needs two Python packages. `requirements.txt` also installs the training stack (PyTorch and others), which is large and only needed for fine-tuning.
+
+```powershell
+cd ml-pipeline
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install reportlab pypdf
+.venv\Scripts\python.exe scripts/generate_sample_pdfs.py
+cd ..
+```
+
+On Linux/macOS, use `.venv/bin/python` instead. For **QLoRA fine-tuning**, which requires an NVIDIA GPU, see [ml-pipeline/README.md](ml-pipeline/README.md). Without training, `mesguard-insurance-lora` is the base `qwen2.5:3b` model with a MesGuard system prompt, so review its results before relying on them.
 
 ### 2. Run the .NET 10 Backend API
 
@@ -114,6 +188,22 @@ npm run dev
 ```
 
 Open `http://localhost:5173`, upload any generated Turkish insurance PDF from `ml-pipeline/data/generated_pdfs/`, and inspect the classification, compliance findings, and full **Microsoft Agent Framework** execution trace.
+
+### Configuration
+
+- `.env` is read by Docker Compose only. The API does **not** read it.
+- The API's database connection comes from `src/MesLocalLlm.Api/appsettings.json`. If you change the database user, password or port, update it there (or set `ConnectionStrings__DefaultConnection`).
+- Change the model, endpoints and data egress policy on the Admin Panel's **LLM & Privacy Settings** tab.
+
+### Troubleshooting
+
+| Problem | What to do |
+| :--- | :--- |
+| `failed to connect to the docker API` | Start Docker Desktop and wait until it is ready, or use option 1B. |
+| Health check shows `database: disconnected` | Start PostgreSQL, then check the connection string in `appsettings.json`. |
+| Upload fails with `DbUpdateConcurrencyException` | Update to a version that sets `ValueGeneratedNever()` on the `AgentStepLog` id in `AppDbContext.cs`. Documents from failed uploads stay in `Processing`. |
+| Model answers are very slow | Run `ollama ps` to see whether the model is on the GPU or CPU. On AMD, use option 1B. |
+| Drive `C:` fills up | Set `OLLAMA_MODELS` to a folder on another drive before pulling models. |
 
 ---
 

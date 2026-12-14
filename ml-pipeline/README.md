@@ -8,6 +8,8 @@ This directory contains the reproducible Python pipeline for:
 
 ## Quick Start
 
+> `requirements.txt` installs the full training stack, which is several GB. To only generate the sample PDFs, `pip install reportlab pypdf` is enough (see the [main README](../README.md#generate-the-sample-pdfs)).
+
 ```bash
 cd ml-pipeline
 python -m venv .venv
@@ -24,5 +26,7 @@ python scripts/prepare_dataset.py
 python scripts/train_lora.py --base-model Qwen/Qwen2.5-3B-Instruct --epochs 3
 
 # 4. Register the local model in Ollama
+# Note: the Modelfile uses the base qwen2.5:3b model. Loading the trained adapter
+# (merge and GGUF export, then point FROM at the file) is not automated yet.
 ollama create mesguard-insurance-lora -f Modelfile
 ```
