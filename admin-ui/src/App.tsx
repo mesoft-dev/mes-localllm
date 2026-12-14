@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
   FileText,
@@ -48,6 +48,18 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [uploadSeconds, setUploadSeconds] = useState(0);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  // Refs so that loadAll sees the current values without being recreated.
+  const settingsDirtyRef = useRef(false);
+  const lastDefaultPolicy = useRef<DataEgressPolicy | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const markSettingsDirty = (dirty: boolean) => {
+    settingsDirtyRef.current = dirty;
+    setSettingsDirty(dirty);
+  };
 
   // Settings form state
   const [localEndpoint, setLocalEndpoint] = useState('http://localhost:11434/v1');
@@ -73,14 +85,21 @@ export default function App() {
       setLogs(auditLogs);
       setSettings(cfg);
 
-      setLocalEndpoint(cfg.localLlmEndpoint);
-      setLocalModel(cfg.localLlmModel);
-      setFrontierEnabled(cfg.frontierEnabled);
-      setFrontierEndpoint(cfg.frontierEndpoint);
-      setFrontierModel(cfg.frontierModel);
       const norm = normalizePolicy(cfg.defaultEgressPolicy);
-      setDefaultPolicy(norm);
-      setUploadPolicy(norm);
+      // Do not overwrite a form the user is still editing.
+      if (!settingsDirtyRef.current) {
+        setLocalEndpoint(cfg.localLlmEndpoint);
+        setLocalModel(cfg.localLlmModel);
+        setFrontierEnabled(cfg.frontierEnabled);
+        setFrontierEndpoint(cfg.frontierEndpoint);
+        setFrontierModel(cfg.frontierModel);
+        setDefaultPolicy(norm);
+      }
+      // Keep the upload choice unless the default itself changed.
+      if (lastDefaultPolicy.current !== norm) {
+        lastDefaultPolicy.current = norm;
+        setUploadPolicy(norm);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reach .NET API. Make sure backend is running on port 5080.');
     } finally {
@@ -92,15 +111,45 @@ export default function App() {
     void loadAll();
   }, [loadAll]);
 
+  // The file box is remounted empty after a tab switch, so forget the old choice too.
+  useEffect(() => {
+    setUploadFile(null);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!uploading) return;
+    setUploadSeconds(0);
+    const timer = window.setInterval(() => setUploadSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [uploading]);
+
+  const cloudUnavailableReason = !settings
+    ? null
+    : uploadPolicy === 'LocalOnly'
+      ? 'Not available with the LocalOnly policy.'
+      : !settings.frontierEnabled
+        ? 'Turn on the Frontier model in Settings first.'
+        : !settings.hasFrontierApiKey
+          ? 'Add a Frontier API key in Settings first.'
+          : null;
+
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!uploadFile) return;
     setUploading(true);
     setError(null);
+    setNotice(null);
+    const askCloud = requestFrontier && !cloudUnavailableReason;
     try {
-      const result = await api.uploadDocument(uploadFile, uploadPolicy, requestFrontier);
+      const result = await api.uploadDocument(uploadFile, uploadPolicy, askCloud);
       setUploadFile(null);
+      if (fileInput.current) fileInput.current.value = '';
       await loadAll();
+      if (askCloud && result.status !== 'Failed' && !result.frontierEscalationExecuted) {
+        setNotice(
+          'Cloud analysis did not complete. The local results are shown. Check Audit & Egress Logs to see why, and whether data was sent.'
+        );
+      }
       // Set after loadAll, which clears the error banner.
       if (result.status === 'Failed') {
         setError(result.summary ?? 'Processing failed.');
@@ -137,6 +186,7 @@ export default function App() {
       });
       setSettings(updated);
       setFrontierApiKey('');
+      markSettingsDirty(false);
       setSettingsSavedMsg('Settings persisted to PostgreSQL and logged in audit trail.');
       await loadAll();
     } catch (err) {
@@ -174,7 +224,7 @@ export default function App() {
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
               <Lock className="h-3.5 w-3.5" />
-              Default Policy: {settings ? normalizePolicy(settings.defaultEgressPolicy) : 'LocalOnly'}
+              Default Policy: {settings ? normalizePolicy(settings.defaultEgressPolicy) : 'unknown'}
             </span>
             <button
               type="button"
@@ -197,29 +247,36 @@ export default function App() {
           </div>
         )}
 
+        {notice && (
+          <div role="status" className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>{notice}</span>
+          </div>
+        )}
+
         {/* KPI Cards */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
             <p className="text-xs font-medium text-slate-400">Total Documents</p>
-            <p className="mt-2 text-3xl font-bold text-white">{summary?.totalDocuments ?? 0}</p>
+            <p className="mt-2 text-3xl font-bold text-white">{summary?.totalDocuments ?? '—'}</p>
             <p className="mt-1 text-xs text-slate-500">Stored in PostgreSQL</p>
           </div>
           <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-5">
             <p className="text-xs font-medium text-emerald-300">Zero Data Egress Rate</p>
-            <p className="mt-2 text-3xl font-bold text-emerald-400">{summary?.zeroEgressPercentage ?? 100}%</p>
-            <p className="mt-1 text-xs text-slate-400">{summary?.localOnlyDocuments ?? 0} processed 100% locally</p>
+            <p className="mt-2 text-3xl font-bold text-emerald-400">{summary ? `${summary.zeroEgressPercentage}%` : '—'}</p>
+            <p className="mt-1 text-xs text-slate-400">{summary ? `${summary.localOnlyDocuments} processed 100% locally` : 'Not loaded'}</p>
           </div>
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
             <p className="text-xs font-medium text-slate-400">Compliant vs Flagged</p>
             <p className="mt-2 text-3xl font-bold text-white">
-              {summary?.compliantDocuments ?? 0}{' '}
-              <span className="text-lg font-normal text-amber-400">/ {summary?.flaggedDocuments ?? 0}</span>
+              {summary?.compliantDocuments ?? '—'}{' '}
+              <span className="text-lg font-normal text-amber-400">/ {summary?.flaggedDocuments ?? '—'}</span>
             </p>
             <p className="mt-1 text-xs text-slate-500">Local Compliance Agent audit</p>
           </div>
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
             <p className="text-xs font-medium text-slate-400">Frontier Escalations</p>
-            <p className="mt-2 text-3xl font-bold text-amber-300">{summary?.frontierEscalatedDocuments ?? 0}</p>
+            <p className="mt-2 text-3xl font-bold text-amber-300">{summary?.frontierEscalatedDocuments ?? '—'}</p>
             <p className="mt-1 text-xs text-slate-500">Opt-in advanced reasoning</p>
           </div>
         </section>
@@ -275,6 +332,7 @@ export default function App() {
                   </label>
                   <input
                     id="pdf-file"
+                    ref={fileInput}
                     type="file"
                     accept=".pdf,application/pdf"
                     onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
@@ -302,15 +360,24 @@ export default function App() {
                   </select>
                 </div>
 
-                <label className="flex items-center gap-2 pb-2 text-xs text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={requestFrontier}
-                    onChange={(e) => setRequestFrontier(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-600 bg-slate-950 accent-emerald-500"
-                  />
-                  Request Frontier Deep Analysis
-                </label>
+                <div className="pb-2 text-xs">
+                  <label className={`flex items-center gap-2 ${cloudUnavailableReason ? 'text-slate-500' : 'text-slate-300'}`}>
+                    <input
+                      type="checkbox"
+                      checked={requestFrontier && !cloudUnavailableReason}
+                      disabled={!!cloudUnavailableReason}
+                      aria-describedby="cloud-reason"
+                      onChange={(e) => setRequestFrontier(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-600 bg-slate-950 accent-emerald-500"
+                    />
+                    Request Frontier Deep Analysis
+                  </label>
+                  {cloudUnavailableReason && (
+                    <p id="cloud-reason" className="mt-1 text-slate-500">
+                      {cloudUnavailableReason}
+                    </p>
+                  )}
+                </div>
 
                 <button
                   type="submit"
@@ -318,9 +385,15 @@ export default function App() {
                   className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <UploadCloud className="h-4 w-4" />
-                  {uploading ? 'Running Agent Workflow...' : 'Analyze PDF'}
+                  {uploading ? `Analyzing… ${uploadSeconds}s` : 'Analyze PDF'}
                 </button>
               </div>
+              {uploading && (
+                <p role="status" className="mt-3 text-xs text-slate-400">
+                  Two local AI agents are reading the document. The first analysis can take about a minute while the model
+                  loads.
+                </p>
+              )}
             </form>
 
             <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
@@ -341,14 +414,23 @@ export default function App() {
                       <th scope="col" className="border-b border-slate-800 px-4 py-3">Policy / Claim</th>
                       <th scope="col" className="border-b border-slate-800 px-4 py-3">Compliance</th>
                       <th scope="col" className="border-b border-slate-800 px-4 py-3">Privacy / Egress</th>
+                      <th scope="col" className="border-b border-slate-800 px-4 py-3">Uploaded</th>
                       <th scope="col" className="border-b border-slate-800 px-4 py-3">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80">
                     {documents.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                          No documents processed yet. Upload a sample PDF from <code>ml-pipeline/data/generated_pdfs</code>.
+                        <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                          {summary ? (
+                            <>
+                              No documents processed yet. Upload a sample PDF from <code>ml-pipeline/data/generated_pdfs</code>.
+                            </>
+                          ) : loading ? (
+                            'Loading documents…'
+                          ) : (
+                            'Documents could not be loaded. Check the backend, then press Refresh.'
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -356,6 +438,11 @@ export default function App() {
                         <tr key={doc.id} className="hover:bg-slate-800/40">
                           <th scope="row" className="max-w-xs bg-slate-900/95 px-4 py-3 font-medium break-all text-white">
                             {doc.fileName}
+                            {doc.isDuplicate && (
+                              <span className="ml-2 inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium break-normal text-amber-300">
+                                Duplicate
+                              </span>
+                            )}
                           </th>
                           <td data-label="Category" className="px-4 py-3 text-slate-300">
                             {doc.category}
@@ -382,13 +469,17 @@ export default function App() {
                           <td data-label="Privacy / Egress" className="px-4 py-3">
                             {doc.dataLeftNetwork ? (
                               <span className="inline-flex items-center gap-1 text-xs text-amber-300">
-                                <Globe className="h-3.5 w-3.5" /> Frontier Escalated
+                                <Globe className="h-3.5 w-3.5" />{' '}
+                                {doc.frontierEscalationExecuted ? 'Frontier Escalated' : 'Sent, no reply'}
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-xs text-emerald-300">
                                 <CheckCircle2 className="h-3.5 w-3.5" /> 100% Local
                               </span>
                             )}
+                          </td>
+                          <td data-label="Uploaded" className="px-4 py-3 text-xs text-slate-400">
+                            {new Date(doc.uploadedAtUtc).toLocaleString()}
                           </td>
                           <td data-label="Actions" className="px-4 py-3">
                             <button
@@ -458,7 +549,14 @@ export default function App() {
 
         {/* Tab 3: Settings */}
         {activeTab === 'settings' && (
-          <form onSubmit={handleSaveSettings} className="grid gap-6 lg:grid-cols-2">
+          <form
+            onSubmit={handleSaveSettings}
+            onChange={() => {
+              markSettingsDirty(true);
+              setSettingsSavedMsg(null);
+            }}
+            className="grid gap-6 lg:grid-cols-2"
+          >
             <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
               <h2 className="text-base font-semibold text-white">Local On-Premise LLM (LoRA)</h2>
               <p className="text-xs text-slate-400">
@@ -570,12 +668,15 @@ export default function App() {
               <div className="flex items-center justify-between pt-2">
                 {settingsSavedMsg ? (
                   <span className="text-xs text-emerald-400">{settingsSavedMsg}</span>
+                ) : settingsDirty ? (
+                  <span className="text-xs text-amber-300">Unsaved changes</span>
                 ) : (
                   <span />
                 )}
                 <button
                   type="submit"
-                  className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
+                  disabled={!settings}
+                  className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                 >
                   Save Settings
                 </button>

@@ -27,6 +27,7 @@ export interface DocumentListItem {
   frontierEscalationExecuted: boolean;
   uploadedAtUtc: string;
   processedAtUtc: string | null;
+  isDuplicate: boolean;
 }
 
 export interface AgentStepLog {

@@ -115,7 +115,8 @@ api.MapGet("/documents", async (AppDbContext db, CancellationToken ct) =>
             d.FrontierEscalationRecommended,
             d.FrontierEscalationExecuted,
             d.UploadedAtUtc,
-            d.ProcessedAtUtc))
+            d.ProcessedAtUtc,
+            db.Documents.Any(o => o.Sha256Hash == d.Sha256Hash && o.UploadedAtUtc < d.UploadedAtUtc && o.Status != ProcessingStatus.Failed)))
         .ToListAsync(ct);
 
     return Results.Ok(items);

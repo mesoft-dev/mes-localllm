@@ -27,7 +27,8 @@ public sealed record DocumentListItemDto(
     bool FrontierEscalationRecommended,
     bool FrontierEscalationExecuted,
     DateTimeOffset UploadedAtUtc,
-    DateTimeOffset? ProcessedAtUtc);
+    DateTimeOffset? ProcessedAtUtc,
+    bool IsDuplicate);
 
 public sealed record DocumentDetailDto(
     Guid Id,

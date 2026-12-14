@@ -95,6 +95,39 @@ export function DocumentDetailDialog({ document, onClose }: Props) {
           </header>
 
           <div className="space-y-6 overflow-y-auto px-6 py-5 text-sm">
+            <dl className="grid gap-4 rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:grid-cols-3">
+              <div>
+                <dt className="text-xs text-slate-400">Verdict</dt>
+                <dd
+                  className={`mt-1 font-semibold ${
+                    document.status === 'Failed' || document.complianceStatus === 'NonCompliant'
+                      ? 'text-rose-300'
+                      : document.complianceStatus === 'Compliant'
+                        ? 'text-emerald-300'
+                        : 'text-amber-300'
+                  }`}
+                >
+                  {document.status === 'Failed' ? 'Processing failed' : document.complianceStatus}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-400">Risk level</dt>
+                <dd className="mt-1 font-semibold text-slate-100">
+                  {document.status === 'Failed' ? '—' : document.riskLevel}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-400">Amount</dt>
+                <dd className="mt-1 font-semibold text-slate-100">
+                  {document.totalAmountTry === null ? '—' : `${document.totalAmountTry.toLocaleString('tr-TR')} TL`}
+                </dd>
+              </div>
+            </dl>
+
+            <p className="text-xs text-slate-400">
+              Uploaded {new Date(document.uploadedAtUtc).toLocaleString()} · Policy applied: {document.appliedEgressPolicy}
+            </p>
+
             <div className="flex flex-wrap gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200">
                 Category: {document.category} ({Math.round(document.classificationConfidence * 100)}%)
@@ -107,7 +140,11 @@ export function DocumentDetailDialog({ document, onClose }: Props) {
                 }`}
               >
                 {document.dataLeftNetwork ? <Globe className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
-                {document.dataLeftNetwork ? 'Frontier Escalated' : '100% Local — Zero Data Egress'}
+                {!document.dataLeftNetwork
+                  ? '100% Local — Zero Data Egress'
+                  : document.frontierEscalationExecuted
+                    ? 'Frontier Escalated'
+                    : 'Sent to Frontier, no reply'}
               </span>
               {document.piiDetected && (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/15 px-3 py-1 text-xs font-medium text-indigo-300 ring-1 ring-indigo-500/30">
