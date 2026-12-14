@@ -136,6 +136,11 @@ export default function App() {
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!uploadFile) return;
+    // The server refuses larger requests, sometimes by dropping the connection, so check here first.
+    if (uploadFile.size > 29_900_000) {
+      setError('The file is too large. The limit is 30 MB.');
+      return;
+    }
     setUploading(true);
     setError(null);
     setNotice(null);

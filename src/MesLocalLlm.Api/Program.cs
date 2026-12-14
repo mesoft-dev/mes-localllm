@@ -19,11 +19,14 @@ builder.Services.AddInsuranceAgents();
 // The admin panel sends enums as names ("LocalOnly"); numbers are still accepted.
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
+// Only these pages may call the API from a browser.
+string[] adminUiOrigins = ["http://localhost:5173", "http://localhost:3000"];
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AdminUi", policy =>
     {
-        policy.WithOrigins("http://localhost:5173", "http://localhost:3000")
+        policy.WithOrigins(adminUiOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod();
     });
@@ -31,6 +34,23 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 app.UseCors("AdminUi");
+
+// CORS only hides responses; a foreign page could still submit a form. Refuse its writes outright.
+// Callers without an Origin header (scripts, curl) are not browsers on someone else's site.
+app.Use(async (context, next) =>
+{
+    var method = context.Request.Method;
+    var origin = context.Request.Headers.Origin.ToString();
+    if (!HttpMethods.IsGet(method) && !HttpMethods.IsHead(method) && !HttpMethods.IsOptions(method)
+        && origin.Length > 0 && !adminUiOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase))
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await context.Response.WriteAsJsonAsync(new { error = "Requests from this website are not allowed." });
+        return;
+    }
+
+    await next();
+});
 
 // Ensure PostgreSQL schema exists on startup for frictionless local / Docker demo
 using (var scope = app.Services.CreateScope())
@@ -192,7 +212,16 @@ api.MapPost("/documents/upload", async (
         return Results.BadRequest(new { error = "Expected multipart/form-data with a PDF file." });
     }
 
-    var form = await request.ReadFormAsync(ct);
+    IFormCollection form;
+    try
+    {
+        form = await request.ReadFormAsync(ct);
+    }
+    catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+    {
+        return Results.Json(new { error = "The file is too large. The limit is 30 MB." }, statusCode: ex.StatusCode);
+    }
+
     var file = form.Files.GetFile("file");
     if (file is null || file.Length == 0)
     {

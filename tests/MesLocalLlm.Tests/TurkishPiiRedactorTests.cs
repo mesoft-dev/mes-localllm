@@ -31,6 +31,17 @@ public sealed class TurkishPiiRedactorTests
     [InlineData("IBANTR12 0001 0017 4556 7890 1234 56Hastane", "7890 1234 56")]
     [InlineData("Telefon: 0532-123-45-67", "123-45-67")]
     [InlineData("Telefon: (0532) 123 45 67", "123 45 67")]
+    [InlineData("TCKN: 987 654 321 09", "654 321")]
+    [InlineData("TCKN: 987-654-321-09", "654-321")]
+    [InlineData("TCKN: 987.654.321.09", "654.321")]
+    [InlineData("TCKN: 9 8 7 6 5 4 3 2 1 0 9", "6 5 4 3")]
+    [InlineData("IBAN: TR12-0001-0017-4556-7890-1234-56", "7890-1234")]
+    [InlineData("Telefon: 532 555 01 10", "555 01 10")]
+    [InlineData("Telefon: 5325550110", "5325550110")]
+    [InlineData("Telefon: 0090 532 555 01 10", "555 01 10")]
+    [InlineData("Telefon: 90 532 555 01 10", "555 01 10")]
+    [InlineData("Telefon: +90 (0) 532 555 01 10", "555 01 10")]
+    [InlineData("Telefon: (212) 555 01 10", "555 01 10")]
     public void Redact_MasksValuesGluedToTextOrSeparated(string input, string secret)
     {
         var result = _redactor.Redact(input);
@@ -39,10 +50,12 @@ public sealed class TurkishPiiRedactorTests
         Assert.DoesNotContain(secret, result.RedactedText);
     }
 
-    [Fact]
-    public void Redact_NoPii_ReturnsOriginalText()
+    [Theory]
+    [InlineData("Police No: MSG-2026-K-884120 | Tutar: 24.800 TL")]
+    [InlineData("Vade: 12.01.2026 - 12.01.2027 | Teminat: 1.450.000 TL")]
+    [InlineData("Vade: 12.01.2026-12.01.2027 | Saat: 14:30")]
+    public void Redact_NoPii_ReturnsOriginalText(string input)
     {
-        const string input = "Police No: MSG-2026-K-884120 | Tutar: 24.800 TL";
 
         var result = _redactor.Redact(input);
 
