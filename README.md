@@ -80,7 +80,8 @@ mes-localllm/
 - **The default policy is the ceiling.** An upload can choose a stricter policy, not a looser one.
 - **The local endpoint must be local:** this computer, a private-network address or a local host name.
 - **Changing the Frontier endpoint clears the saved API key**, so enter it again.
-- **Masking is limited** to TCKN, IBAN, phone numbers and email addresses. Names and health details are **not** masked, and unusually written numbers can slip through.
+- **Masking is limited** to TCKN, IBAN, phone numbers, email addresses, and names and health details that follow a known label (such as `Sigortali:` or `Tani Kodu:`). Those in free text are **not** masked, and unusually written numbers can slip through.
+- **Some facts are checked by code** (amount against coverage limit, dates, policy and claim numbers, fields marked as missing). It only reads labelled fields; everything else still depends on the model.
 - **The API only answers to `localhost`.** To reach it under another host name, set the `AllowedHosts` environment variable. There is still no login.
 - **There is no authentication.** Keep the API bound to `localhost`, or put it behind your own access control.
 

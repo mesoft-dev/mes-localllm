@@ -1,0 +1,84 @@
+using MesLocalLlm.Core;
+
+namespace MesLocalLlm.Tests;
+
+public sealed class DocumentFactsTests
+{
+    private static readonly DateOnly Today = new(2026, 12, 14);
+
+    private static DocumentFacts Read(string text) => DocumentFacts.Read(text, Today);
+
+    [Fact]
+    public void Read_ValidPolicy_HasNoProblemsAndDisprovesFalseFindings()
+    {
+        var facts = Read("""
+            Poliçe No: MSG-2026-K-884120
+            Vade: 12.01.2026 - 12.01.2027
+            Teminat Limiti: 1.450.000 TL | Prim Tutari: 24.800 TL
+            Onay Durumu: Elektronik İmzalı ve Geçerli
+            """);
+
+        Assert.Equal("MSG-2026-K-884120", facts.PolicyNumber);
+        Assert.Equal(24800m, facts.AmountTry);
+        Assert.Equal(1450000m, facts.CoverageLimitTry);
+        Assert.Empty(facts.Problems);
+        Assert.True(facts.Disproves("Claimed amount exceeds policy coverage limit", isPolicyDocument: true));
+        Assert.True(facts.Disproves("Missing insured signature", isPolicyDocument: true));
+        Assert.True(facts.Disproves("Missing claim number", isPolicyDocument: true));
+        Assert.True(facts.Disproves("Policy number is missing", isPolicyDocument: true));
+        Assert.False(facts.Disproves("Sensitive IBAN data present", isPolicyDocument: true));
+    }
+
+    [Fact]
+    public void Read_AmountOverLimitAndMissingSignature_AreReported()
+    {
+        var facts = Read("""
+            Hasar Dosya No: HSR-2026-004912 | Police No: MSG-2026-K-884120
+            Talep Edilen Toplam Onarim Tutari: 1.620.000 TL
+            NOT: police teminat limitini (1.450.000 TL) asmakta
+            Eksper Islak/E-Imza: EKSIK
+            """);
+
+        Assert.Equal("HSR-2026-004912", facts.ClaimNumber);
+        Assert.True(facts.AmountExceedsLimit);
+        Assert.False(facts.IsSigned);
+        Assert.Equal(2, facts.Problems.Count);
+        Assert.False(facts.Disproves("Claimed amount exceeds the coverage limit", isPolicyDocument: false));
+    }
+
+    [Fact]
+    public void Read_FieldsMarkedMissing_AreReported()
+    {
+        var facts = Read("Vergi Kimlik No (VKN): [BELIRTILMEMIS]\nPolice No: [EKSIK]\nGenel Toplam: 54.000 TL");
+
+        Assert.Null(facts.PolicyNumber);
+        Assert.Equal(54000m, facts.AmountTry);
+        Assert.Equal(2, facts.Problems.Count);
+    }
+
+    [Fact]
+    public void Disproves_ClaimsTheDocumentCannotSupport()
+    {
+        var claim = Read("Tahmini Hasar Tutari: 42.500 TL");
+        Assert.True(claim.Disproves("Claimed amount exceeds policy coverage limit", isPolicyDocument: false));
+        Assert.True(claim.Disproves("Missing VKN/tax ID on invoices", isPolicyDocument: false));
+
+        var invoice = Read("Onarim Faturasi\nVKN: [EKSIK]");
+        Assert.False(invoice.Disproves("Missing VKN/tax ID on invoices", isPolicyDocument: false));
+    }
+
+    [Theory]
+    [InlineData("Vade: 12.01.2025 - 12.01.2026")]
+    [InlineData("Vade: 12.01.2027 - 12.01.2026")]
+    [InlineData("Olay Tarihi: 05.03.2026 | Ihbar Tarihi: 04.03.2026")]
+    [InlineData("Fatura Tarihi: 31.02.2026")]
+    [InlineData("Olay Tarihi: 01.01.2030")]
+    public void Read_BadDates_AreReported(string text) => Assert.Single(Read(text).Problems);
+
+    [Fact]
+    public void Contains_RejectsNumbersTheDocumentDoesNotHave()
+    {
+        Assert.True(DocumentFacts.Contains("Dosya: ABC-123", "abc-123"));
+        Assert.False(DocumentFacts.Contains("Dosya: ABC-123", "XYZ-999"));
+    }
+}

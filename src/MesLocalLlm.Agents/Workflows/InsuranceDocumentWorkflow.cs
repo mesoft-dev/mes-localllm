@@ -135,6 +135,10 @@ public sealed class InsuranceDocumentWorkflow(
             flags.Add($"The document is too long for the local model: only the first {DocumentChecks.MaxModelCharacters} of {document.ExtractedText.Length} characters were checked.");
         }
 
+        // Read by code from the whole text, including any part the model will not see.
+        var facts = DocumentFacts.Read(document.ExtractedText, DateOnly.FromDateTime(DateTime.UtcNow));
+        flags.AddRange(facts.Problems);
+
         // A random tag keeps the document from closing its own section.
         var tag = $"document-{Guid.NewGuid():N}";
 
@@ -178,6 +182,11 @@ public sealed class InsuranceDocumentWorkflow(
                 document.Summary = classOutput.Summary;
             }
 
+            // What code read wins; a number the model made up is dropped.
+            document.PolicyNumber = facts.PolicyNumber ?? KeepIfInDocument(document.PolicyNumber, document.ExtractedText);
+            document.ClaimNumber = facts.ClaimNumber ?? KeepIfInDocument(document.ClaimNumber, document.ExtractedText);
+            document.TotalAmountTry = facts.AmountTry ?? document.TotalAmountTry;
+
             // Agent 2: Local Compliance & Audit Agent (100% Local, Zero Data Egress)
             var auditorAgent = new ChatClientAgent(
                 localChatClient,
@@ -213,7 +222,24 @@ public sealed class InsuranceDocumentWorkflow(
                 document.RiskLevel = Enum.TryParse<RiskLevel>(auditOutput.RiskLevel, true, out var risk)
                     ? risk
                     : RiskLevel.Medium;
-                document.FindingsJson = JsonSerializer.Serialize(auditOutput.Findings ?? []);
+                var modelFindings = auditOutput.Findings ?? [];
+                var isPolicy = document.Category == DocumentCategory.Policy;
+                var disproved = modelFindings.Where(f => facts.Disproves(f, isPolicy)).ToList();
+                var kept = modelFindings.Except(disproved).ToList();
+                if (disproved.Count > 0)
+                {
+                    // The verdict is left as it is; only the reasons shown to be wrong are removed.
+                    if (kept.Count == 0 && facts.Problems.Count == 0 && status != ComplianceStatus.Compliant)
+                    {
+                        kept.Add("The AI asked for a review, but its reasons did not match the document.");
+                    }
+
+                    AddAuditLog(document.Id, "ModelFindingsRejected", "Info",
+                        $"Removed {disproved.Count} AI finding(s) that the text of '{document.FileName}' disproves.",
+                        dataLeftNetwork: false, new { disproved });
+                }
+
+                document.FindingsJson = JsonSerializer.Serialize(kept);
                 document.FrontierEscalationRecommended = auditOutput.RequiresFrontierEscalation;
                 if (string.IsNullOrWhiteSpace(document.Summary))
                 {
@@ -229,9 +255,13 @@ public sealed class InsuranceDocumentWorkflow(
                     document,
                     settings,
                     appliedPolicy,
-                    piiResult.RedactedText,
                     auditRaw,
                     cancellationToken);
+            }
+
+            if (facts.AmountExceedsLimit && document.RiskLevel < RiskLevel.High)
+            {
+                document.RiskLevel = RiskLevel.High;
             }
 
             if (auditOutput is null)
@@ -282,7 +312,6 @@ public sealed class InsuranceDocumentWorkflow(
         InsuranceDocument document,
         SystemSettings settings,
         DataEgressPolicy appliedPolicy,
-        string redactedText,
         string localAuditRaw,
         CancellationToken cancellationToken)
     {
@@ -305,9 +334,18 @@ public sealed class InsuranceDocumentWorkflow(
         }
 
         var redact = appliedPolicy == DataEgressPolicy.RedactedFrontier;
-        var payloadText = redact ? redactedText : document.ExtractedText;
-        // The local audit result can quote values from the document, so it needs the same masking.
-        var auditText = redact ? piiRedactor.Redact(localAuditRaw).RedactedText : localAuditRaw;
+        var payloadText = document.ExtractedText;
+        var auditText = localAuditRaw;
+        if (redact)
+        {
+            // Masked together: names are recognised by their labels in the document, and the local
+            // audit result can repeat them without any label.
+            const char separator = '\u001e';
+            var masked = piiRedactor.Redact($"{localAuditRaw}\n{separator}\n{document.ExtractedText}").RedactedText
+                .Split(separator, 2);
+            auditText = masked[0].Trim();
+            payloadText = masked[1].Trim();
+        }
 
         var tag = $"document-{Guid.NewGuid():N}";
         var frontierPrompt = $"""
@@ -373,6 +411,9 @@ public sealed class InsuranceDocumentWorkflow(
             dataLeftNetwork: true,
             new { model = settings.FrontierModel, policy = appliedPolicy.ToString(), piiRedacted = appliedPolicy == DataEgressPolicy.RedactedFrontier });
     }
+
+    private static string? KeepIfInDocument(string? value, string documentText) =>
+        !string.IsNullOrWhiteSpace(value) && DocumentFacts.Contains(documentText, value) ? value : null;
 
     private static void ApplyFlags(InsuranceDocument document, List<string> flags, bool suspicious)
     {

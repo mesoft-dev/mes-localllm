@@ -7,6 +7,27 @@ public sealed class TurkishPiiRedactorTests
     private readonly TurkishPiiRedactor _redactor = new();
 
     [Fact]
+    public void Redact_MasksLabelledNamesAndHealthDetails_Everywhere()
+    {
+        const string input = """
+            {"findings":["Zeynep Kaya did not sign","Kaya is the insured"]}
+            Hasta Adı Soyadı: Zeynep Kaya | TCKN: 98765432109
+            Hastane: Ozel Marmara Tip Merkezi | Tarih: 11.03.2026
+            Tanı Kodu (ICD-10): M54.5 - Bel Agrisi
+            Sigortali Imzasi: Mevcut
+            """;
+
+        var result = _redactor.Redact(input).RedactedText;
+
+        Assert.DoesNotContain("Zeynep", result);
+        Assert.DoesNotContain("Kaya", result);
+        Assert.DoesNotContain("Marmara", result);
+        Assert.DoesNotContain("Bel Agrisi", result);
+        Assert.Contains("Tarih: 11.03.2026", result);
+        Assert.Contains("Sigortali Imzasi: Mevcut", result);
+    }
+
+    [Fact]
     public void Redact_MasksTcknIbanPhoneAndEmail()
     {
         const string input = """
@@ -17,7 +38,8 @@ public sealed class TurkishPiiRedactorTests
 
         var result = _redactor.Redact(input);
 
-        Assert.Equal(4, result.RedactedCount);
+        Assert.Equal(5, result.RedactedCount);
+        Assert.DoesNotContain("Zeynep", result.RedactedText);
         Assert.Contains("[REDACTED_TCKN]", result.RedactedText);
         Assert.Contains("[REDACTED_IBAN]", result.RedactedText);
         Assert.Contains("[REDACTED_PHONE]", result.RedactedText);
