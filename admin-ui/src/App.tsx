@@ -98,9 +98,13 @@ export default function App() {
     setUploading(true);
     setError(null);
     try {
-      await api.uploadDocument(uploadFile, uploadPolicy, requestFrontier);
+      const result = await api.uploadDocument(uploadFile, uploadPolicy, requestFrontier);
       setUploadFile(null);
       await loadAll();
+      // Set after loadAll, which clears the error banner.
+      if (result.status === 'Failed') {
+        setError(result.summary ?? 'Processing failed.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed');
     } finally {
@@ -139,6 +143,9 @@ export default function App() {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
     }
   };
+
+  // An upload may tighten the default policy, never loosen it.
+  const maxPolicyIndex = settings ? POLICY_OPTIONS.indexOf(normalizePolicy(settings.defaultEgressPolicy)) : 0;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -286,8 +293,12 @@ export default function App() {
                     className="mt-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
                   >
                     <option value="LocalOnly">LocalOnly (Zero Data Egress)</option>
-                    <option value="RedactedFrontier">RedactedFrontier (KVKK Masked)</option>
-                    <option value="AllowFrontier">AllowFrontier (Explicit Opt-In)</option>
+                    <option value="RedactedFrontier" disabled={maxPolicyIndex < 1}>
+                      RedactedFrontier (KVKK Masked)
+                    </option>
+                    <option value="AllowFrontier" disabled={maxPolicyIndex < 2}>
+                      AllowFrontier (Explicit Opt-In)
+                    </option>
                   </select>
                 </div>
 
@@ -343,7 +354,7 @@ export default function App() {
                     ) : (
                       documents.map((doc) => (
                         <tr key={doc.id} className="hover:bg-slate-800/40">
-                          <th scope="row" className="bg-slate-900/95 px-4 py-3 font-medium text-white">
+                          <th scope="row" className="max-w-xs bg-slate-900/95 px-4 py-3 font-medium break-all text-white">
                             {doc.fileName}
                           </th>
                           <td data-label="Category" className="px-4 py-3 text-slate-300">
@@ -356,14 +367,16 @@ export default function App() {
                           <td data-label="Compliance" className="px-4 py-3">
                             <span
                               className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                                doc.complianceStatus === 'Compliant'
+                                doc.status === 'Failed'
+                                  ? 'bg-rose-500/15 text-rose-300'
+                                  : doc.complianceStatus === 'Compliant'
                                   ? 'bg-emerald-500/15 text-emerald-300'
                                   : doc.complianceStatus === 'NonCompliant'
                                     ? 'bg-rose-500/15 text-rose-300'
                                     : 'bg-amber-500/15 text-amber-300'
                               }`}
                             >
-                              {doc.complianceStatus} · {doc.riskLevel}
+                              {doc.status === 'Failed' ? 'Processing failed' : `${doc.complianceStatus} · ${doc.riskLevel}`}
                             </span>
                           </td>
                           <td data-label="Privacy / Egress" className="px-4 py-3">

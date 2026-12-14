@@ -9,13 +9,14 @@ namespace MesLocalLlm.Infrastructure.Services;
 /// </summary>
 public sealed partial class TurkishPiiRedactor : IPiiRedactor
 {
-    [GeneratedRegex(@"\bTR\d{2}(?:\s?\d{4}){5}\s?\d{2}\b", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    // Numbers are delimited by "no adjacent digit" rather than \b: PDF text can glue labels onto values.
+    [GeneratedRegex(@"TR\d{2}(?:\s?\d{4}){5}\s?\d{2}(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex IbanRegex();
 
-    [GeneratedRegex(@"\b[1-9]\d{10}\b", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?<!\d)[1-9]\d{10}(?!\d)", RegexOptions.Compiled)]
     private static partial Regex TcknRegex();
 
-    [GeneratedRegex(@"(?:\+90|0)\s?5\d{2}\s?\d{3}\s?\d{2}\s?\d{2}\b", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?<!\d)(?:\+90|0)[\s.-]?\(?[2-58]\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)", RegexOptions.Compiled)]
     private static partial Regex PhoneRegex();
 
     [GeneratedRegex(@"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", RegexOptions.Compiled)]

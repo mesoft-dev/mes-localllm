@@ -157,9 +157,9 @@ def main() -> None:
     train_path = DATA_DIR / "train.jsonl"
     eval_path = DATA_DIR / "eval.jsonl"
 
-    # Duplicate base examples with slight framing variations for demo epoch stability
+    # Keep the evaluation sample out of the training set
     train_records = [to_chat_record(s) for s in SAMPLES[:5]]
-    eval_records = [to_chat_record(s) for s in SAMPLES[4:]]
+    eval_records = [to_chat_record(s) for s in SAMPLES[5:]]
 
     with train_path.open("w", encoding="utf-8") as f:
         for rec in train_records:

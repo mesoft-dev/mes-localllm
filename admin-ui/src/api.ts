@@ -13,7 +13,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, init);
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || `Request failed with ${res.status}`);
+    let message = text;
+    try {
+      message = (JSON.parse(text) as { error?: string }).error ?? text;
+    } catch {
+      // Not a JSON error body; show it as it is.
+    }
+    throw new Error(message || `Request failed with ${res.status}`);
   }
   return res.json() as Promise<T>;
 }
@@ -43,7 +49,7 @@ export const api = {
     form.append('file', file);
     form.append('egressPolicy', egressPolicy);
     form.append('requestFrontierEscalation', String(requestFrontierEscalation));
-    return request<{ id: string }>('/api/documents/upload', {
+    return request<{ id: string; status: string; summary: string | null }>('/api/documents/upload', {
       method: 'POST',
       body: form
     });

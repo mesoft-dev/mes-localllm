@@ -26,6 +26,19 @@ public sealed class TurkishPiiRedactorTests
         Assert.DoesNotContain("zeynep.kaya@example.com", result.RedactedText);
     }
 
+    [Theory]
+    [InlineData("TCKN: 98765432109Telefon", "98765432109")]
+    [InlineData("IBANTR12 0001 0017 4556 7890 1234 56Hastane", "7890 1234 56")]
+    [InlineData("Telefon: 0532-123-45-67", "123-45-67")]
+    [InlineData("Telefon: (0532) 123 45 67", "123 45 67")]
+    public void Redact_MasksValuesGluedToTextOrSeparated(string input, string secret)
+    {
+        var result = _redactor.Redact(input);
+
+        Assert.Equal(1, result.RedactedCount);
+        Assert.DoesNotContain(secret, result.RedactedText);
+    }
+
     [Fact]
     public void Redact_NoPii_ReturnsOriginalText()
     {

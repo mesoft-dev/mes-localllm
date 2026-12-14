@@ -1,6 +1,7 @@
 using System.Text;
 using MesLocalLlm.Core.Interfaces;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
 namespace MesLocalLlm.Infrastructure.Services;
 
@@ -26,7 +27,8 @@ public sealed class PdfPigTextExtractor : IPdfTextExtractor
                 sb.AppendLine($"--- Page {pageIndex} ---");
             }
 
-            sb.AppendLine(page.Text);
+            // page.Text glues lines together (e.g. "98765432109Telefon"), which hides PII from the redactor.
+            sb.AppendLine(ContentOrderTextExtractor.GetText(page));
         }
 
         return new PdfExtractionResult(sb.ToString().Trim(), document.NumberOfPages);

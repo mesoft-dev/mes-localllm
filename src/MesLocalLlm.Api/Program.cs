@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MesLocalLlm.Agents;
+using MesLocalLlm.Core;
 using MesLocalLlm.Core.DTOs;
 using MesLocalLlm.Core.Entities;
 using MesLocalLlm.Core.Enums;
@@ -13,6 +15,9 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddInsuranceAgents();
+
+// The admin panel sends enums as names ("LocalOnly"); numbers are still accepted.
+builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
 builder.Services.AddCors(options =>
 {
@@ -34,6 +39,14 @@ using (var scope = app.Services.CreateScope())
     try
     {
         await db.Database.EnsureCreatedAsync();
+        // Create the settings row now so parallel first requests do not race to insert it.
+        await scope.ServiceProvider.GetRequiredService<ISettingsService>().GetSettingsAsync();
+        // Nothing resumes a half-processed document after a restart, so say so.
+        await db.Documents
+            .Where(d => d.Status == ProcessingStatus.Queued || d.Status == ProcessingStatus.Processing)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(d => d.Status, ProcessingStatus.Failed)
+                .SetProperty(d => d.Summary, "Processing was interrupted. Upload the document again."));
     }
     catch (Exception ex)
     {
@@ -191,9 +204,17 @@ api.MapPost("/documents/upload", async (
     }
 
     var requestFrontier = bool.TryParse(form["requestFrontierEscalation"], out var rf) && rf;
-    DataEgressPolicy? overridePolicy = Enum.TryParse<DataEgressPolicy>(form["egressPolicy"], true, out var parsedPolicy)
-        ? parsedPolicy
-        : null;
+    DataEgressPolicy? overridePolicy = null;
+    string? policyText = form["egressPolicy"];
+    if (!string.IsNullOrWhiteSpace(policyText))
+    {
+        if (!Enum.TryParse<DataEgressPolicy>(policyText, true, out var parsedPolicy) || !Enum.IsDefined(parsedPolicy))
+        {
+            return Results.BadRequest(new { error = "egressPolicy must be LocalOnly, RedactedFrontier or AllowFrontier." });
+        }
+
+        overridePolicy = parsedPolicy;
+    }
 
     await using var ms = new MemoryStream();
     await file.CopyToAsync(ms, ct);
@@ -201,12 +222,21 @@ api.MapPost("/documents/upload", async (
     var sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     ms.Position = 0;
-    var extracted = pdfExtractor.Extract(ms);
+    PdfExtractionResult extracted;
+    try
+    {
+        extracted = pdfExtractor.Extract(ms);
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogWarning(ex, "Rejected unreadable PDF upload.");
+        return Results.BadRequest(new { error = "The file could not be read as a PDF." });
+    }
 
     var doc = new InsuranceDocument
     {
-        FileName = Path.GetFileName(file.FileName),
-        ContentType = file.ContentType ?? "application/pdf",
+        FileName = GovernanceRules.TruncateFileName(Path.GetFileName(file.FileName), 260),
+        ContentType = GovernanceRules.Truncate(file.ContentType, 120) ?? "application/pdf",
         FileSizeBytes = file.Length,
         Sha256Hash = sha256,
         ExtractedText = extracted.Text,
@@ -218,11 +248,14 @@ api.MapPost("/documents/upload", async (
     db.Documents.Add(doc);
     await db.SaveChangesAsync(ct);
 
-    var processed = await workflow.ProcessDocumentAsync(doc, requestFrontier, overridePolicy, ct);
+    // Once stored, finish the job even if the browser tab closes, so nothing stays in "Processing".
+    var processed = await workflow.ProcessDocumentAsync(doc, requestFrontier, overridePolicy, CancellationToken.None);
     return Results.Created($"/api/documents/{processed.Id}", new
     {
         processed.Id,
         processed.FileName,
+        status = processed.Status.ToString(),
+        summary = processed.Summary,
         category = processed.Category.ToString(),
         complianceStatus = processed.ComplianceStatus.ToString(),
         riskLevel = processed.RiskLevel.ToString(),
@@ -264,6 +297,12 @@ api.MapPut("/settings", async (
     AppDbContext db,
     CancellationToken ct) =>
 {
+    var problem = ValidateSettings(req);
+    if (problem is not null)
+    {
+        return Results.BadRequest(new { error = problem });
+    }
+
     var updated = await settingsService.UpdateSettingsAsync(new SystemSettings
     {
         LocalLlmEndpoint = req.LocalLlmEndpoint,
@@ -312,6 +351,32 @@ static SystemSettingsDto ToSettingsDto(SystemSettings s)
         masked,
         s.DefaultEgressPolicy,
         s.UpdatedAtUtc);
+}
+
+static string? ValidateSettings(UpdateSystemSettingsRequest req)
+{
+    if (!GovernanceRules.IsLocalNetworkUrl(req.LocalLlmEndpoint) || req.LocalLlmEndpoint.Length > 300)
+    {
+        return "Local endpoint must be an http(s) address on this computer or your private network.";
+    }
+
+    if (!GovernanceRules.IsHttpUrl(req.FrontierEndpoint) || req.FrontierEndpoint.Length > 300)
+    {
+        return "Frontier endpoint must be a valid http(s) address.";
+    }
+
+    if (string.IsNullOrWhiteSpace(req.LocalLlmModel) || req.LocalLlmModel.Length > 120 ||
+        string.IsNullOrWhiteSpace(req.FrontierModel) || req.FrontierModel.Length > 120)
+    {
+        return "Model names are required and limited to 120 characters.";
+    }
+
+    if (req.FrontierApiKey?.Length > 500)
+    {
+        return "The API key is limited to 500 characters.";
+    }
+
+    return Enum.IsDefined(req.DefaultEgressPolicy) ? null : "Unknown data egress policy.";
 }
 
 static IReadOnlyList<string> ParseFindings(string findingsJson)
