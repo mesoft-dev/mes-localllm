@@ -45,6 +45,19 @@ public sealed class AccountAndScanTests
     }
 
     [Fact]
+    public void LoginThrottle_LockFromOneAddressDoesNotLockOutAnother()
+    {
+        var throttle = new LoginThrottle();
+        for (var i = 0; i < LoginThrottle.MaxAttempts; i++)
+        {
+            throttle.TryBeginAttempt("admin", "10.0.0.66", out _);
+        }
+
+        Assert.False(throttle.TryBeginAttempt("admin", "10.0.0.66", out _));
+        Assert.True(throttle.TryBeginAttempt("admin", "127.0.0.1", out _));
+    }
+
+    [Fact]
     public void LoginThrottle_ParallelAttemptsCannotPassTheLimit()
     {
         var throttle = new LoginThrottle();
@@ -112,6 +125,22 @@ public sealed class AccountAndScanTests
     [InlineData("Police No: MSG-2026-K-884120", false)]
     public void IsBlankPage_SeparatesScansFromRealPages(string text, bool blank) =>
         Assert.Equal(blank, DocumentChecks.IsBlankPage(text));
+
+    [Fact]
+    public void ScannedPages_SkipsBlankPagesWithoutImages()
+    {
+        var result = new PdfExtractionResult("", 3, ["Police No: MSG-2026-K-884120", "", "Sayfa 3"], [false, false, true]);
+
+        Assert.Equal([3], result.ScannedPages());
+    }
+
+    [Fact]
+    public void ScannedPages_TreatsEveryBlankPageAsAScanWhenImagesAreUnknown()
+    {
+        var result = new PdfExtractionResult("", 2, ["", "Police No: MSG-2026-K-884120"]);
+
+        Assert.Equal([1], result.ScannedPages());
+    }
 
     [Fact]
     public void JoinPages_MarksEveryPageButTheFirst()

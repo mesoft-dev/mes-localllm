@@ -15,13 +15,15 @@ public sealed class PdfPigTextExtractor : IPdfTextExtractor
 
         using var document = PdfDocument.Open(pdfStream);
         var pages = new List<string>();
+        var hasImages = new List<bool>();
 
         // page.Text glues lines together (e.g. "98765432109Telefon"), which hides PII from the redactor.
         foreach (var page in document.GetPages())
         {
             pages.Add(ContentOrderTextExtractor.GetText(page).Trim());
+            hasImages.Add(page.GetImages().Any());
         }
 
-        return new PdfExtractionResult(PdfExtractionResult.JoinPages(pages), document.NumberOfPages, pages);
+        return new PdfExtractionResult(PdfExtractionResult.JoinPages(pages), document.NumberOfPages, pages, hasImages);
     }
 }

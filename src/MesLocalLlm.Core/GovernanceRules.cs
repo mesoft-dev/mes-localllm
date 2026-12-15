@@ -53,7 +53,10 @@ public static class GovernanceRules
         }
 
         var extension = Path.GetExtension(fileName);
-        return fileName[..(maxLength - extension.Length)] + extension;
+        // An "extension" that leaves no room for the name is not worth keeping: cut the whole name.
+        return extension.Length >= maxLength / 2
+            ? fileName[..maxLength]
+            : fileName[..(maxLength - extension.Length)] + extension;
     }
 
     private static bool IsPrivate(IPAddress address)

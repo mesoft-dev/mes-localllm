@@ -4,8 +4,23 @@ using MesLocalLlm.Core.Enums;
 namespace MesLocalLlm.Core.Interfaces;
 
 /// <param name="PageTexts">The text of each page, when the extractor reports pages separately.</param>
-public sealed record PdfExtractionResult(string Text, int PageCount, IReadOnlyList<string>? PageTexts = null)
+/// <param name="PageHasImages">Whether each page draws an image, when the extractor reports it. A page
+/// with no text and no image is blank on purpose, not a scan.</param>
+public sealed record PdfExtractionResult(
+    string Text,
+    int PageCount,
+    IReadOnlyList<string>? PageTexts = null,
+    IReadOnlyList<bool>? PageHasImages = null)
 {
+    /// <summary>Page numbers (from 1) that look like scans: next to no text, and an image unless that is unknown.</summary>
+    public IReadOnlyList<int> ScannedPages() =>
+        PageTexts is null
+            ? []
+            : Enumerable.Range(1, PageTexts.Count)
+                .Where(p => DocumentChecks.IsBlankPage(PageTexts[p - 1]) &&
+                            (PageHasImages is null || p > PageHasImages.Count || PageHasImages[p - 1]))
+                .ToList();
+
     /// <summary>Joins page texts the way the extractor does, with a marker before every page but the first.</summary>
     public static string JoinPages(IReadOnlyList<string> pages) =>
         string.Join(Environment.NewLine, pages.Select((text, i) =>

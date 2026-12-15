@@ -58,6 +58,8 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   // Answers to older list requests are dropped, so a slow one cannot overwrite a newer search.
   const listRequests = useRef(createLatestOnly());
   const filtersMounted = useRef(false);
+  const loadingMoreRef = useRef(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const onSignedOutRef = useRef(onSignedOut);
   onSignedOutRef.current = onSignedOut;
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
@@ -176,15 +178,27 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   }, [filters, fail]);
 
   const loadMore = async () => {
+    // One page at a time: two requests from the same offset would add the same page twice.
+    if (loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
     const isCurrent = listRequests.current.extend();
     try {
       const page = await api.getDocuments(shownFiltersRef.current, documents.length, PAGE_SIZE);
       if (!isCurrent()) return;
-      setDocuments((current) => [...current, ...page.items]);
+      // A new upload shifts the offsets, so the next page can repeat rows already shown.
+      setDocuments((current) => {
+        const shown = new Set(current.map((d) => d.id));
+        const merged = [...current, ...page.items.filter((d) => !shown.has(d.id))];
+        shownRef.current = merged.length;
+        return merged;
+      });
       setDocTotal(page.total);
-      shownRef.current = documents.length + page.items.length;
     } catch (err) {
       fail(err, 'Could not load more documents');
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
     }
   };
 
@@ -728,9 +742,10 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   <button
                     type="button"
                     onClick={() => void loadMore()}
-                    className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                    disabled={loadingMore}
+                    className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
                   >
-                    Show more ({docTotal - documents.length} left)
+                    {loadingMore ? 'Loading…' : `Show more (${docTotal - documents.length} left)`}
                   </button>
                 </div>
               )}

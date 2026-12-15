@@ -39,4 +39,12 @@ public sealed class GovernanceRulesTests
         Assert.Equal(260, result.Length);
         Assert.EndsWith(".pdf", result);
     }
+
+    [Fact]
+    public void TruncateFileName_HandlesAnExtensionLongerThanTheLimit()
+    {
+        var result = GovernanceRules.TruncateFileName("a." + new string('b', 300), 260);
+
+        Assert.Equal(260, result.Length);
+    }
 }

@@ -96,71 +96,73 @@ public sealed class InsuranceDocumentWorkflow(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        // Checks that do not depend on the model. Anything flagged here goes to a person.
-        var flags = new List<string>();
-        var duplicate = await dbContext.Documents
-            .AsNoTracking()
-            .Where(d => d.Sha256Hash == document.Sha256Hash && d.Id != document.Id && d.Status != ProcessingStatus.Failed)
-            .OrderBy(d => d.UploadedAtUtc)
-            .Select(d => new { d.FileName, d.UploadedAtUtc })
-            .FirstOrDefaultAsync(cancellationToken);
-        if (duplicate is not null)
-        {
-            flags.Add($"The same file was already uploaded as '{duplicate.FileName}' on {duplicate.UploadedAtUtc:yyyy-MM-dd HH:mm} UTC.");
-        }
-
-        if (document.OcrPages > 0)
-        {
-            flags.Add($"{document.OcrPages} scanned page(s) were read by OCR, which can misread numbers and names. Compare them with the original PDF.");
-        }
-
-        if (document.UnreadPages > 0)
-        {
-            flags.Add($"{document.UnreadPages} page(s) have no text that could be read (scans or images), so they were not checked.");
-        }
-
-        if (!DocumentChecks.HasReadableText(document.ExtractedText))
-        {
-            flags.Insert(0, "No readable text was found. If this is a scan, set up OCR (see the README) and upload it again.");
-            document.Summary = "No readable text; the AI was not asked to judge this document.";
-            document.ProcessedAtUtc = DateTimeOffset.UtcNow;
-            document.Status = ProcessingStatus.Completed;
-            ApplyFlags(document, flags, suspicious: false);
-            if (requestFrontierEscalation)
-            {
-                AddAuditLog(document.Id, "FrontierEscalationSkipped", "Warning",
-                    "Frontier escalation skipped because the document has no readable text. Nothing was sent.",
-                    dataLeftNetwork: false, new { reason = "NoReadableText" });
-            }
-
-            AddAuditLog(document.Id, "ManualReviewRequired", "Warning",
-                $"'{document.FileName}' has no readable text.", dataLeftNetwork: false, new { flags });
-            await dbContext.SaveChangesAsync(cancellationToken);
-            return document;
-        }
-
-        var suspicious = DocumentChecks.LooksLikeInstructions(document.ExtractedText);
-        if (suspicious)
-        {
-            flags.Add("The document contains text that reads like instructions to the AI. Verify it manually.");
-        }
-
-        var modelText = document.ExtractedText;
-        if (DocumentChecks.IsTooLongForModel(modelText))
-        {
-            modelText = modelText[..DocumentChecks.MaxModelCharacters];
-            flags.Add($"The document is too long for the local model: only the first {DocumentChecks.MaxModelCharacters} of {document.ExtractedText.Length} characters were checked.");
-        }
-
-        // Read by code from the whole text, including any part the model will not see.
-        var facts = DocumentFacts.Read(document.ExtractedText, DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTime.UtcNow, "Europe/Istanbul")));
-        flags.AddRange(facts.Problems);
-
-        // A random tag keeps the document from closing its own section.
-        var tag = $"document-{Guid.NewGuid():N}";
-
+        // Everything below runs inside the try, so a failure marks the document Failed instead of
+        // leaving it in Processing.
         try
         {
+            // Checks that do not depend on the model. Anything flagged here goes to a person.
+            var flags = new List<string>();
+            var duplicate = await dbContext.Documents
+                .AsNoTracking()
+                .Where(d => d.Sha256Hash == document.Sha256Hash && d.Id != document.Id && d.Status != ProcessingStatus.Failed)
+                .OrderBy(d => d.UploadedAtUtc)
+                .Select(d => new { d.FileName, d.UploadedAtUtc })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (duplicate is not null)
+            {
+                flags.Add($"The same file was already uploaded as '{duplicate.FileName}' on {duplicate.UploadedAtUtc:yyyy-MM-dd HH:mm} UTC.");
+            }
+
+            if (document.OcrPages > 0)
+            {
+                flags.Add($"{document.OcrPages} scanned page(s) were read by OCR, which can misread numbers and names. Compare them with the original PDF.");
+            }
+
+            if (document.UnreadPages > 0)
+            {
+                flags.Add($"{document.UnreadPages} page(s) have no text that could be read (scans or images), so they were not checked.");
+            }
+
+            if (!DocumentChecks.HasReadableText(document.ExtractedText))
+            {
+                flags.Insert(0, "No readable text was found. If this is a scan, set up OCR (see the README) and upload it again.");
+                document.Summary = "No readable text; the AI was not asked to judge this document.";
+                document.ProcessedAtUtc = DateTimeOffset.UtcNow;
+                document.Status = ProcessingStatus.Completed;
+                ApplyFlags(document, flags, suspicious: false);
+                if (requestFrontierEscalation)
+                {
+                    AddAuditLog(document.Id, "FrontierEscalationSkipped", "Warning",
+                        "Frontier escalation skipped because the document has no readable text. Nothing was sent.",
+                        dataLeftNetwork: false, new { reason = "NoReadableText" });
+                }
+
+                AddAuditLog(document.Id, "ManualReviewRequired", "Warning",
+                    $"'{document.FileName}' has no readable text.", dataLeftNetwork: false, new { flags });
+                await dbContext.SaveChangesAsync(cancellationToken);
+                return document;
+            }
+
+            var suspicious = DocumentChecks.LooksLikeInstructions(document.ExtractedText);
+            if (suspicious)
+            {
+                flags.Add("The document contains text that reads like instructions to the AI. Verify it manually.");
+            }
+
+            var modelText = document.ExtractedText;
+            if (DocumentChecks.IsTooLongForModel(modelText))
+            {
+                modelText = modelText[..DocumentChecks.MaxModelCharacters];
+                flags.Add($"The document is too long for the local model: only the first {DocumentChecks.MaxModelCharacters} of {document.ExtractedText.Length} characters were checked.");
+            }
+
+            // Read by code from the whole text, including any part the model will not see.
+            var facts = DocumentFacts.Read(document.ExtractedText, TodayInTurkey());
+            flags.AddRange(facts.Problems);
+
+            // A random tag keeps the document from closing its own section.
+            var tag = $"document-{Guid.NewGuid():N}";
+
             // Also guards values that were saved or configured without validation.
             if (!GovernanceRules.IsLocalNetworkUrl(settings.LocalLlmEndpoint))
             {
@@ -429,6 +431,20 @@ public sealed class InsuranceDocumentWorkflow(
             $"Escalated '{document.FileName}' to Frontier model '{settings.FrontierModel}' under policy '{appliedPolicy}'.",
             dataLeftNetwork: true,
             new { model = settings.FrontierModel, policy = appliedPolicy.ToString(), piiRedacted = appliedPolicy == DataEgressPolicy.RedactedFrontier });
+    }
+
+    /// <summary>Today's date in Turkey; UTC when the host has no time-zone data.</summary>
+    private static DateOnly TodayInTurkey()
+    {
+        try
+        {
+            return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTime.UtcNow, "Europe/Istanbul"));
+        }
+        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            // Turkey has no daylight saving time: UTC+3 all year.
+            return DateOnly.FromDateTime(DateTime.UtcNow.AddHours(3));
+        }
     }
 
     private static string? KeepIfInDocument(string? value, string documentText) =>

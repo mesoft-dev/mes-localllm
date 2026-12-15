@@ -1,6 +1,10 @@
 namespace MesLocalLlm.Infrastructure.Services;
 
-/// <summary>Locks a user name for a while after repeated wrong passwords. Kept in memory, so a restart clears it.</summary>
+/// <summary>
+/// Locks a user name for a while after repeated wrong passwords from one client address. Kept in memory,
+/// so a restart clears it. Keying on the address too means a stranger's wrong passwords lock only the
+/// stranger out, not the account's owner on another machine.
+/// </summary>
 /// <remarks>
 /// An attempt is counted when it starts, before the slow password check, so attempts sent at the same
 /// moment cannot all slip past the limit. A right password clears the count.
@@ -18,10 +22,14 @@ public sealed class LoginThrottle(TimeProvider? timeProvider = null)
     /// Counts one attempt for the user name. Returns false, with the time left, while the name is locked.
     /// The attempt that reaches the limit is still allowed, and starts the lock.
     /// </summary>
-    public bool TryBeginAttempt(string username, out TimeSpan remaining)
+    public bool TryBeginAttempt(string username, out TimeSpan remaining) => TryBeginAttempt(username, null, out remaining);
+
+    /// <inheritdoc cref="TryBeginAttempt(string, out TimeSpan)"/>
+    /// <param name="client">The caller's address; attempts from different addresses are counted apart.</param>
+    public bool TryBeginAttempt(string username, string? client, out TimeSpan remaining)
     {
         remaining = TimeSpan.Zero;
-        var key = Key(username);
+        var key = Key(username, client);
         var now = _time.GetUtcNow();
         lock (_gate)
         {
@@ -44,13 +52,13 @@ public sealed class LoginThrottle(TimeProvider? timeProvider = null)
         }
     }
 
-    public void RecordSuccess(string username)
+    public void RecordSuccess(string username, string? client = null)
     {
         lock (_gate)
         {
-            _state.Remove(Key(username));
+            _state.Remove(Key(username, client));
         }
     }
 
-    private static string Key(string username) => username.Trim().ToLowerInvariant();
+    private static string Key(string username, string? client) => $"{username.Trim().ToLowerInvariant()}|{client}";
 }

@@ -262,7 +262,7 @@ auth.MapPost("/login", async (Credentials req, HttpContext http, AppDbContext db
     }
 
     // The attempt counts from here, before the slow check, so parallel requests cannot all get past the limit.
-    if (!throttle.TryBeginAttempt(name, out var remaining))
+    if (!throttle.TryBeginAttempt(name, ClientKey(http), out var remaining))
     {
         return Results.Json(
             new { error = $"Too many wrong passwords. Try again in {Math.Ceiling(remaining.TotalMinutes)} minute(s)." },
@@ -286,7 +286,7 @@ auth.MapPost("/login", async (Credentials req, HttpContext http, AppDbContext db
         return Results.Json(new { error = "Wrong user name or password." }, statusCode: StatusCodes.Status401Unauthorized);
     }
 
-    throttle.RecordSuccess(name);
+    throttle.RecordSuccess(name, ClientKey(http));
     await SignInAsync(http, db, user!.Username, ct);
     AddAudit(db, http, "LoginSucceeded", "Info", $"'{user.Username}' signed in.", actor: user.Username);
     await db.SaveChangesAsync(ct);
@@ -322,7 +322,7 @@ api.MapPost("/auth/password", async (ChangePasswordRequest req, HttpContext http
         return Results.BadRequest(new { error = problem });
     }
 
-    if (!throttle.TryBeginAttempt(name, out _))
+    if (!throttle.TryBeginAttempt(name, ClientKey(http), out _))
     {
         return Results.Json(new { error = "Too many wrong passwords. Try again later." }, statusCode: StatusCodes.Status429TooManyRequests);
     }
@@ -332,7 +332,7 @@ api.MapPost("/auth/password", async (ChangePasswordRequest req, HttpContext http
         return Results.BadRequest(new { error = "The current password is wrong." });
     }
 
-    throttle.RecordSuccess(name);
+    throttle.RecordSuccess(name, ClientKey(http));
     user.PasswordHash = PasswordHasher.Hash(req.NewPassword!);
     // A new stamp ends every other session; this one gets a fresh cookie below.
     user.SecurityStamp = AppUser.NewSecurityStamp();
@@ -693,10 +693,11 @@ api.MapPost("/documents/upload", async (
         return Results.BadRequest(new { error = "The file could not be read as a PDF." });
     }
 
-    // Pages with no text of their own are scans. Read them with OCR when it is set up.
+    // Pages with an image but no text of their own are scans. Read them with OCR when it is set up.
+    // A page with neither is blank on purpose and is not counted as unread.
     var text = extracted.Text;
     var pages = extracted.PageTexts ?? [];
-    var blankPages = Enumerable.Range(1, pages.Count).Where(p => DocumentChecks.IsBlankPage(pages[p - 1])).ToList();
+    var blankPages = extracted.ScannedPages();
     var ocrPages = 0;
     if (blankPages.Count > 0 && ocr.IsAvailable)
     {
@@ -836,6 +837,9 @@ static void AddAudit(AppDbContext db, HttpContext http, string eventType, string
         MetadataJson = JsonSerializer.Serialize(new { metadata, ip = http.Connection.RemoteIpAddress?.ToString() })
     });
 }
+
+// Wrong passwords are counted per user name and caller address, so a stranger cannot lock the owner out.
+static string? ClientKey(HttpContext http) => http.Connection.RemoteIpAddress?.ToString();
 
 static async Task SignInAsync(HttpContext http, AppDbContext db, string username, CancellationToken ct)
 {
