@@ -1,7 +1,13 @@
 import { useState } from 'react';
-import { api } from '../api';
+import { ApiError, api } from '../api';
 
-export function AccountSection({ username }: { username: string }) {
+interface Props {
+  username: string;
+  /** Called on a 401: the session has ended, so the person signs in again. */
+  onSessionEnded: () => void;
+}
+
+export function AccountSection({ username, onSessionEnded }: Props) {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [repeat, setRepeat] = useState('');
@@ -21,8 +27,12 @@ export function AccountSection({ username }: { username: string }) {
       setCurrent('');
       setNext('');
       setRepeat('');
-      setMessage({ ok: true, text: 'Password changed.' });
+      setMessage({ ok: true, text: 'Password changed. Any other signed-in browsers were signed out.' });
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSessionEnded();
+        return;
+      }
       setMessage({ ok: false, text: err instanceof Error ? err.message : 'Could not change the password.' });
     } finally {
       setBusy(false);

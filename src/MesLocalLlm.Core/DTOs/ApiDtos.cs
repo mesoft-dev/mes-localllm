@@ -66,7 +66,9 @@ public sealed record DocumentDetailDto(
     string? ReviewNote,
     int OcrPages,
     int UnreadPages,
-    bool HasOriginalFile);
+    bool HasOriginalFile,
+    // Why approving needs a note (the API's own rule), or null when it does not.
+    string? ApprovalNoteReason);
 
 public sealed record ReviewRequest(string Decision, string? Note);
 

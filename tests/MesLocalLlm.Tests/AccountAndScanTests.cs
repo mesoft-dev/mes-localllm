@@ -1,6 +1,7 @@
 
 
 using MesLocalLlm.Core;
+using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
 using MesLocalLlm.Infrastructure.Services;
 
@@ -27,19 +28,81 @@ public sealed class AccountAndScanTests
         Assert.False(PasswordHasher.Verify("anything", stored));
 
     [Fact]
-    public void LoginThrottle_LocksAfterFiveFailuresAndClearsOnSuccess()
+    public void LoginThrottle_AllowsFiveAttemptsThenLocksAndClearsOnSuccess()
     {
         var throttle = new LoginThrottle();
-        for (var i = 0; i < 4; i++) throttle.RecordFailure("Admin");
-        Assert.False(throttle.IsLocked("admin", out _));
+        for (var i = 0; i < LoginThrottle.MaxAttempts; i++)
+        {
+            Assert.True(throttle.TryBeginAttempt(i % 2 == 0 ? "Admin" : "ADMIN", out _));
+        }
 
-        throttle.RecordFailure("ADMIN");
-        Assert.True(throttle.IsLocked("admin", out var remaining));
+        Assert.False(throttle.TryBeginAttempt("admin", out var remaining));
         Assert.True(remaining > TimeSpan.FromMinutes(4));
-        Assert.False(throttle.IsLocked("someone-else", out _));
+        Assert.True(throttle.TryBeginAttempt("someone-else", out _));
 
         throttle.RecordSuccess("admin");
-        Assert.False(throttle.IsLocked("admin", out _));
+        Assert.True(throttle.TryBeginAttempt("admin", out _));
+    }
+
+    [Fact]
+    public void LoginThrottle_ParallelAttemptsCannotPassTheLimit()
+    {
+        var throttle = new LoginThrottle();
+        var allowed = 0;
+
+        // Like a burst of login requests that all arrive before any password check has finished.
+        Parallel.For(0, 500, new ParallelOptions { MaxDegreeOfParallelism = 16 }, attempt =>
+        {
+            if (throttle.TryBeginAttempt("admin", out _))
+            {
+                Interlocked.Increment(ref allowed);
+            }
+        });
+
+        Assert.Equal(LoginThrottle.MaxAttempts, allowed);
+    }
+
+    [Fact]
+    public void LoginThrottle_StartsCountingAgainWhenTheLockRunsOut()
+    {
+        var clock = new FakeClock();
+        var throttle = new LoginThrottle(clock);
+        for (var i = 0; i < LoginThrottle.MaxAttempts; i++) throttle.TryBeginAttempt("admin", out _);
+        Assert.False(throttle.TryBeginAttempt("admin", out _));
+
+        clock.Now += LoginThrottle.LockTime + TimeSpan.FromSeconds(1);
+
+        for (var i = 0; i < LoginThrottle.MaxAttempts; i++)
+        {
+            Assert.True(throttle.TryBeginAttempt("admin", out _));
+        }
+
+        Assert.False(throttle.TryBeginAttempt("admin", out _));
+    }
+
+    [Theory]
+    [InlineData(RiskLevel.High, ComplianceStatus.Compliant, 0, true)]
+    [InlineData(RiskLevel.Low, ComplianceStatus.NonCompliant, 0, true)]
+    [InlineData(RiskLevel.Low, ComplianceStatus.Compliant, 1, true)]
+    [InlineData(RiskLevel.Medium, ComplianceStatus.NeedsReview, 0, false)]
+    [InlineData(RiskLevel.Low, ComplianceStatus.Compliant, 0, false)]
+    public void WhyApprovalNeedsNote_CoversRiskVerdictAndUnreadPages(RiskLevel risk, ComplianceStatus compliance, int unread, bool needsNote) =>
+        Assert.Equal(needsNote, DocumentChecks.WhyApprovalNeedsNote(risk, compliance, unread, ReadableText) is not null);
+
+    [Fact]
+    public void WhyApprovalNeedsNote_WhenNoTextCouldBeRead()
+    {
+        // Documents from before page counting have UnreadPages = 0 even when nothing was read.
+        Assert.NotNull(DocumentChecks.WhyApprovalNeedsNote(RiskLevel.Low, ComplianceStatus.Compliant, 0, ""));
+    }
+
+    private const string ReadableText = "Police No: MSG-2026-K-884120, sigortali bilgileri ve teminatlar.";
+
+    private sealed class FakeClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 15, 9, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     [Theory]

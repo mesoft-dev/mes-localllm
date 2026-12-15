@@ -61,7 +61,11 @@ public sealed class AppUser
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Username { get; set; } = string.Empty;
     public string PasswordHash { get; set; } = string.Empty;
+    /// <summary>Kept in every session cookie; changing it signs out every session made before.</summary>
+    public string SecurityStamp { get; set; } = NewSecurityStamp();
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+
+    public static string NewSecurityStamp() => Guid.NewGuid().ToString("N");
 }
 
 public sealed class AgentStepLog

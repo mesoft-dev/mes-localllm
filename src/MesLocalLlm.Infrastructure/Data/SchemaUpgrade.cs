@@ -28,7 +28,9 @@ public static class SchemaUpgrade
             "Username" varchar(64) NOT NULL,
             "PasswordHash" varchar(300) NOT NULL,
             "CreatedAtUtc" timestamp with time zone NOT NULL)
-        """
+        """,
+        // Accounts made before this column get one random stamp; their old cookies have none, so they sign in once more.
+        """ALTER TABLE app_users ADD COLUMN IF NOT EXISTS "SecurityStamp" varchar(64) NOT NULL DEFAULT md5(random()::text)"""
     ];
 
     public static async Task ApplyAsync(AppDbContext db, CancellationToken cancellationToken = default)

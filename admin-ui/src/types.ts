@@ -99,6 +99,8 @@ export interface DocumentDetail {
   ocrPages: number;
   unreadPages: number;
   hasOriginalFile: boolean;
+  /** Why approving needs a note, by the API's own rule; null when it does not. */
+  approvalNoteReason: string | null;
 }
 
 export interface AuditLogItem {

@@ -57,6 +57,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Username).HasMaxLength(64).IsRequired();
             entity.Property(x => x.PasswordHash).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.SecurityStamp).HasMaxLength(64).IsRequired();
         });
 
         modelBuilder.Entity<AgentStepLog>(entity =>

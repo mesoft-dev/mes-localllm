@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using MesLocalLlm.Core.Enums;
 
 namespace MesLocalLlm.Core;
 
@@ -31,6 +32,16 @@ public static partial class DocumentChecks
 
     public static bool HasReadableText(string text) =>
         PageMarker().Replace(text, string.Empty).Count(c => !char.IsWhiteSpace(c)) >= MinReadableCharacters;
+
+    /// <summary>
+    /// Why approving this document needs a written note, or null when it does not. The API enforces it
+    /// and the panel shows the same reason, so the two cannot disagree. Rejecting always needs a note.
+    /// </summary>
+    public static string? WhyApprovalNeedsNote(RiskLevel risk, ComplianceStatus compliance, int unreadPages, string extractedText) =>
+        risk >= RiskLevel.High ? "it is high-risk"
+        : compliance == ComplianceStatus.NonCompliant ? "it is non-compliant"
+        : unreadPages > 0 || !HasReadableText(extractedText) ? "some or all of its pages could not be read"
+        : null;
 
     public static bool LooksLikeInstructions(string text) => InstructionLike().IsMatch(TurkishText.Fold(text));
 

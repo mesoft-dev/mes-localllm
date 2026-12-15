@@ -15,7 +15,8 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
   const titleId = useId();
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  // Each error is shown next to the action that caused it, and nowhere else.
+  const [actionError, setActionError] = useState<{ where: 'review' | 'delete'; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showPdf, setShowPdf] = useState(false);
 
@@ -28,7 +29,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
     setShowPdf(false);
   }, [documentId]);
 
-  const run = async (action: () => Promise<void>) => {
+  const run = async (where: 'review' | 'delete', action: () => Promise<void>) => {
     setBusy(true);
     setActionError(null);
     try {
@@ -36,7 +37,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
       setNote('');
       setConfirmDelete(false);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'That did not work.');
+      setActionError({ where, text: err instanceof Error ? err.message : 'That did not work.' });
     } finally {
       setBusy(false);
     }
@@ -185,8 +186,13 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                 {document.reviewNote && <p className="mt-1 text-slate-300">“{document.reviewNote}”</p>}
 
                 <label htmlFor="review-note" className="mt-3 block text-xs font-medium text-slate-300">
-                  Note (needed to reject, and to approve a high-risk document)
+                  Note (needed to reject{document.approvalNoteReason ? ', and to approve this document' : ''})
                 </label>
+                {document.approvalNoteReason && (
+                  <p className="mt-1 text-xs text-amber-300">
+                    Approving needs a note because {document.approvalNoteReason}.
+                  </p>
+                )}
                 <textarea
                   id="review-note"
                   rows={2}
@@ -195,16 +201,16 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                   onChange={(e) => setNote(e.target.value)}
                   className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
                 />
-                {actionError && (
+                {actionError?.where === 'review' && (
                   <p role="alert" className="mt-2 text-xs text-rose-300">
-                    {actionError}
+                    {actionError.text}
                   </p>
                 )}
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void run(() => onReview(document.id, 'Approved', note))}
+                    onClick={() => void run('review', () => onReview(document.id, 'Approved', note))}
                     className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                   >
                     Approve
@@ -212,7 +218,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void run(() => onReview(document.id, 'Rejected', note))}
+                    onClick={() => void run('review', () => onReview(document.id, 'Rejected', note))}
                     className="rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                   >
                     Reject
@@ -221,7 +227,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void run(() => onReview(document.id, 'Pending', ''))}
+                      onClick={() => void run('review', () => onReview(document.id, 'Pending', ''))}
                       className="rounded-lg border border-slate-700 px-4 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
                     >
                       Reopen
@@ -375,7 +381,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void run(() => onDelete(document.id))}
+                      onClick={() => void run('delete', () => onDelete(document.id))}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" /> Yes, delete it
@@ -388,9 +394,9 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       Keep it
                     </button>
                   </div>
-                  {actionError && (
+                  {actionError?.where === 'delete' && (
                     <p role="alert" className="text-xs text-rose-300">
-                      {actionError}
+                      {actionError.text}
                     </p>
                   )}
                 </div>

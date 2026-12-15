@@ -28,6 +28,7 @@ import type {
 import { DocumentDetailDialog } from './components/DocumentDetailDialog';
 import { LoginScreen } from './components/LoginScreen';
 import { AccountSection } from './components/AccountSection';
+import { createLatestOnly } from './latestOnly';
 
 type Tab = 'documents' | 'logs' | 'settings';
 
@@ -52,6 +53,10 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
   const shownRef = useRef(0);
+  // The filters the list on screen was loaded with; "Show more" continues that list.
+  const shownFiltersRef = useRef(filters);
+  // Answers to older list requests are dropped, so a slow one cannot overwrite a newer search.
+  const listRequests = useRef(createLatestOnly());
   const filtersMounted = useRef(false);
   const onSignedOutRef = useRef(onSignedOut);
   onSignedOutRef.current = onSignedOut;
@@ -100,17 +105,22 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const isCurrent = listRequests.current.replace();
+    const requestFilters = filtersRef.current;
     try {
       const [dash, docs, auditLogs, cfg] = await Promise.all([
         api.getDashboard(),
-        api.getDocuments(filtersRef.current, 0, Math.max(PAGE_SIZE, shownRef.current)),
+        api.getDocuments(requestFilters, 0, Math.max(PAGE_SIZE, shownRef.current)),
         api.getLogs(),
         api.getSettings()
       ]);
       setSummary(dash);
-      setDocuments(docs.items);
-      setDocTotal(docs.total);
-      shownRef.current = docs.items.length;
+      if (isCurrent()) {
+        setDocuments(docs.items);
+        setDocTotal(docs.total);
+        shownRef.current = docs.items.length;
+        shownFiltersRef.current = requestFilters;
+      }
       setLogs(auditLogs);
       setSettings(cfg);
 
@@ -148,21 +158,28 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     }
     const timer = window.setTimeout(() => {
       shownRef.current = 0;
+      const isCurrent = listRequests.current.replace();
       api
         .getDocuments(filters, 0, PAGE_SIZE)
         .then((page) => {
+          if (!isCurrent()) return;
           setDocuments(page.items);
           setDocTotal(page.total);
           shownRef.current = page.items.length;
+          shownFiltersRef.current = filters;
         })
-        .catch((err) => fail(err, 'Search failed'));
+        .catch((err) => {
+          if (isCurrent()) fail(err, 'Search failed');
+        });
     }, 300);
     return () => window.clearTimeout(timer);
   }, [filters, fail]);
 
   const loadMore = async () => {
+    const isCurrent = listRequests.current.extend();
     try {
-      const page = await api.getDocuments(filters, documents.length, PAGE_SIZE);
+      const page = await api.getDocuments(shownFiltersRef.current, documents.length, PAGE_SIZE);
+      if (!isCurrent()) return;
       setDocuments((current) => [...current, ...page.items]);
       setDocTotal(page.total);
       shownRef.current = documents.length + page.items.length;
@@ -909,7 +926,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
               </div>
             </section>
           </form>
-          <AccountSection username={username} />
+          <AccountSection username={username} onSessionEnded={() => onSignedOutRef.current()} />
           </div>
         )}
       </main>

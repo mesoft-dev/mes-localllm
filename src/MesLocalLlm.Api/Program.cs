@@ -1,9 +1,9 @@
-using System.Net.Mime;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Threading.RateLimiting;
 using MesLocalLlm.Agents;
 
 
@@ -19,12 +19,17 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.RateLimiting;
+using ContentDispositionHeaderValue = Microsoft.Net.Http.Headers.ContentDispositionHeaderValue;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddInsuranceAgents();
 builder.Services.AddSingleton<LoginThrottle>();
+
+const string SecurityStampClaim = "mes:security-stamp";
+const string PasswordCheckLimit = "password-check";
 
 // The admin panel sends enums as names ("LocalOnly"); numbers are still accepted.
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -65,13 +70,46 @@ builder.Services
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return Task.CompletedTask;
         };
+        // A password change gives the account a new stamp, which ends every session signed in before it.
+        options.Events.OnValidatePrincipal = async context =>
+        {
+            var id = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+            var stamp = context.Principal?.FindFirstValue(SecurityStampClaim);
+            var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+            var valid = Guid.TryParse(id, out var userId) && stamp is not null &&
+                await db.Users.AsNoTracking().AnyAsync(u => u.Id == userId && u.SecurityStamp == stamp, context.HttpContext.RequestAborted);
+            if (!valid)
+            {
+                context.RejectPrincipal();
+                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            }
+        };
     });
 
 // Everything needs a signed-in user unless an endpoint says otherwise, so new endpoints are safe by default.
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 
+// Each password check takes a large share of a CPU core on purpose. Only a few run at once, so a
+// flood of sign-in requests (with any user names) waits or is refused instead of stalling the server.
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddConcurrencyLimiter(PasswordCheckLimit, limiter =>
+    {
+        limiter.PermitLimit = 2;
+        limiter.QueueLimit = 10;
+        limiter.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+    });
+    options.OnRejected = async (context, ct) =>
+    {
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new { error = "Too many sign-in attempts at once. Try again in a moment." }, ct);
+    };
+});
+
 var app = builder.Build();
+var startup = new StartupState();
 app.UseCors("AdminUi");
 
 // CORS only hides responses; a foreign page could still submit a form. Refuse its writes outright.
@@ -91,12 +129,56 @@ app.Use(async (context, next) =>
     await next();
 });
 
+// Until the database is created and upgraded, queries would fail on missing tables or columns.
+// Say so plainly instead; health stays open so monitoring can see the state.
+app.Use(async (context, next) =>
+{
+    if (!startup.DatabaseReady && !HttpMethods.IsOptions(context.Request.Method)
+        && !context.Request.Path.StartsWithSegments("/api/health"))
+    {
+        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        await context.Response.WriteAsJsonAsync(new { error = "The database is not ready yet. Try again in a few seconds." });
+        return;
+    }
+
+    await next();
+});
+
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 
-// Ensure PostgreSQL schema exists on startup for frictionless local / Docker demo
-using (var scope = app.Services.CreateScope())
+// Create and upgrade the PostgreSQL schema. If the database is not up yet (Docker Compose often starts
+// it after the API), keep trying in the background until it answers.
+var startedAtUtc = DateTimeOffset.UtcNow;
+if (!await TryPrepareDatabaseAsync(app, startedAtUtc, logFailure: true))
 {
+    _ = Task.Run(async () =>
+    {
+        var stopping = app.Lifetime.ApplicationStopping;
+        while (!stopping.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), stopping);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (await TryPrepareDatabaseAsync(app, startedAtUtc, logFailure: false))
+            {
+                app.Logger.LogInformation("PostgreSQL answered; the schema is ready.");
+                return;
+            }
+        }
+    });
+}
+
+async Task<bool> TryPrepareDatabaseAsync(WebApplication host, DateTimeOffset startedAt, bool logFailure)
+{
+    using var scope = host.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     try
     {
@@ -104,16 +186,28 @@ using (var scope = app.Services.CreateScope())
         await SchemaUpgrade.ApplyAsync(db);
         // Create the settings row now so parallel first requests do not race to insert it.
         await scope.ServiceProvider.GetRequiredService<ISettingsService>().GetSettingsAsync();
-        // Nothing resumes a half-processed document after a restart, so say so.
+        // Nothing resumes a half-processed document after a restart, so say so. Only documents from
+        // before this start count: the gate above keeps new uploads out until this has run.
         await db.Documents
-            .Where(d => d.Status == ProcessingStatus.Queued || d.Status == ProcessingStatus.Processing)
+            .Where(d => (d.Status == ProcessingStatus.Queued || d.Status == ProcessingStatus.Processing) && d.UploadedAtUtc < startedAt)
             .ExecuteUpdateAsync(set => set
                 .SetProperty(d => d.Status, ProcessingStatus.Failed)
                 .SetProperty(d => d.Summary, "Processing was interrupted. Upload the document again."));
+        startup.DatabaseReady = true;
+        return true;
     }
     catch (Exception ex)
     {
-        app.Logger.LogWarning(ex, "PostgreSQL is not reachable yet. Start Docker Compose (`docker compose up -d`).");
+        if (logFailure)
+        {
+            host.Logger.LogWarning(ex, "PostgreSQL is not reachable yet. Start Docker Compose (`docker compose up -d`). Retrying every 5 seconds.");
+        }
+        else
+        {
+            host.Logger.LogDebug(ex, "PostgreSQL is still not reachable.");
+        }
+
+        return false;
     }
 }
 
@@ -157,7 +251,7 @@ auth.MapPost("/setup", async (Credentials req, HttpContext http, AppDbContext db
 
     await SignInAsync(http, db, req.Username.Trim(), ct);
     return Results.Ok(new { authenticated = true, username = req.Username.Trim(), setupRequired = false });
-});
+}).RequireRateLimiting(PasswordCheckLimit);
 
 auth.MapPost("/login", async (Credentials req, HttpContext http, AppDbContext db, LoginThrottle throttle, CancellationToken ct) =>
 {
@@ -167,14 +261,18 @@ auth.MapPost("/login", async (Credentials req, HttpContext http, AppDbContext db
         return Results.BadRequest(new { error = "Enter your user name and password." });
     }
 
-    if (throttle.IsLocked(name, out var remaining))
+    // The attempt counts from here, before the slow check, so parallel requests cannot all get past the limit.
+    if (!throttle.TryBeginAttempt(name, out var remaining))
     {
         return Results.Json(
             new { error = $"Too many wrong passwords. Try again in {Math.Ceiling(remaining.TotalMinutes)} minute(s)." },
             statusCode: StatusCodes.Status429TooManyRequests);
     }
 
-    var user = await db.Users.FirstOrDefaultAsync(u => u.Username.ToLower() == name.ToLower(), ct);
+    // User names are ASCII only, so the invariant culture lowers them the same way as the database does.
+    // The current culture would not: under Turkish, "ADMIN" lowers to "admın".
+    var lowered = name.ToLowerInvariant();
+    var user = await db.Users.FirstOrDefaultAsync(u => u.Username.ToLower() == lowered, ct);
     var ok = user is not null && PasswordHasher.Verify(req.Password ?? string.Empty, user.PasswordHash);
     if (user is null)
     {
@@ -183,7 +281,6 @@ auth.MapPost("/login", async (Credentials req, HttpContext http, AppDbContext db
 
     if (!ok)
     {
-        throttle.RecordFailure(name);
         AddAudit(db, http, "LoginFailed", "Warning", $"Failed sign-in for '{GovernanceRules.Truncate(name, 64)}'.", actor: null);
         await db.SaveChangesAsync(ct);
         return Results.Json(new { error = "Wrong user name or password." }, statusCode: StatusCodes.Status401Unauthorized);
@@ -194,7 +291,7 @@ auth.MapPost("/login", async (Credentials req, HttpContext http, AppDbContext db
     AddAudit(db, http, "LoginSucceeded", "Info", $"'{user.Username}' signed in.", actor: user.Username);
     await db.SaveChangesAsync(ct);
     return Results.Ok(new { authenticated = true, username = user.Username, setupRequired = false });
-});
+}).RequireRateLimiting(PasswordCheckLimit);
 
 auth.MapPost("/logout", async (HttpContext http, AppDbContext db, CancellationToken ct) =>
 {
@@ -218,29 +315,32 @@ api.MapPost("/auth/password", async (ChangePasswordRequest req, HttpContext http
         return Results.Unauthorized();
     }
 
-    if (throttle.IsLocked(name, out _))
-    {
-        return Results.Json(new { error = "Too many wrong passwords. Try again later." }, statusCode: StatusCodes.Status429TooManyRequests);
-    }
-
-    if (!PasswordHasher.Verify(req.CurrentPassword ?? string.Empty, user.PasswordHash))
-    {
-        throttle.RecordFailure(name);
-        return Results.BadRequest(new { error = "The current password is wrong." });
-    }
-
+    // Checked first, so a mistake in the new password does not use up an attempt.
     var problem = ValidateNewCredentials(user.Username, req.NewPassword ?? string.Empty);
     if (problem is not null)
     {
         return Results.BadRequest(new { error = problem });
     }
 
+    if (!throttle.TryBeginAttempt(name, out _))
+    {
+        return Results.Json(new { error = "Too many wrong passwords. Try again later." }, statusCode: StatusCodes.Status429TooManyRequests);
+    }
+
+    if (!PasswordHasher.Verify(req.CurrentPassword ?? string.Empty, user.PasswordHash))
+    {
+        return Results.BadRequest(new { error = "The current password is wrong." });
+    }
+
     throttle.RecordSuccess(name);
     user.PasswordHash = PasswordHasher.Hash(req.NewPassword!);
-    AddAudit(db, http, "PasswordChanged", "Info", $"'{name}' changed the password.", name);
+    // A new stamp ends every other session; this one gets a fresh cookie below.
+    user.SecurityStamp = AppUser.NewSecurityStamp();
+    AddAudit(db, http, "PasswordChanged", "Info", $"'{name}' changed the password. Other sessions were signed out.", name);
     await db.SaveChangesAsync(ct);
+    await SignInAsync(http, db, user.Username, ct);
     return Results.Ok(new { changed = true });
-});
+}).RequireRateLimiting(PasswordCheckLimit);
 
 // Left open for monitoring, so it says nothing beyond whether the database answers.
 api.MapGet("/health", async (AppDbContext db, CancellationToken ct) =>
@@ -427,7 +527,8 @@ api.MapGet("/documents/{id:guid}", async (Guid id, AppDbContext db, Cancellation
         doc.ReviewNote,
         doc.OcrPages,
         doc.UnreadPages,
-        hasFile);
+        hasFile,
+        DocumentChecks.WhyApprovalNeedsNote(doc.RiskLevel, doc.ComplianceStatus, doc.UnreadPages, doc.ExtractedText));
 
     return Results.Ok(dto);
 });
@@ -445,7 +546,10 @@ api.MapGet("/documents/{id:guid}/file", async (Guid id, HttpContext http, AppDbC
     http.Response.Headers.XContentTypeOptions = "nosniff";
     // Only the admin panel may show it in a frame.
     http.Response.Headers.ContentSecurityPolicy = $"frame-ancestors {string.Join(' ', adminUiOrigins)}";
-    http.Response.Headers.ContentDisposition = new ContentDisposition { FileName = name, Inline = true }.ToString();
+    // filename* carries the real (often Turkish) name as UTF-8; filename is an ASCII fallback.
+    var disposition = new ContentDispositionHeaderValue("inline");
+    disposition.SetHttpFileName(name);
+    http.Response.Headers.ContentDisposition = disposition.ToString();
     return Results.File(file.Content, "application/pdf");
 });
 
@@ -478,10 +582,10 @@ api.MapPost("/documents/{id:guid}/review", async (Guid id, ReviewRequest req, Ht
         return Results.BadRequest(new { error = "Say why the document is rejected." });
     }
 
-    if (decision == ReviewDecision.Approved && note is null &&
-        (doc.RiskLevel >= RiskLevel.High || doc.ComplianceStatus == ComplianceStatus.NonCompliant))
+    var whyNoteNeeded = DocumentChecks.WhyApprovalNeedsNote(doc.RiskLevel, doc.ComplianceStatus, doc.UnreadPages, doc.ExtractedText);
+    if (decision == ReviewDecision.Approved && note is null && whyNoteNeeded is not null)
     {
-        return Results.BadRequest(new { error = "Say why a high-risk or non-compliant document is approved." });
+        return Results.BadRequest(new { error = $"Say why the document is approved: {whyNoteNeeded}." });
     }
 
     var actor = http.User.Identity!.Name!;
@@ -596,7 +700,18 @@ api.MapPost("/documents/upload", async (
     var ocrPages = 0;
     if (blankPages.Count > 0 && ocr.IsAvailable)
     {
-        var read = await ocr.RecognizeAsync(bytes, blankPages, ct);
+        IReadOnlyDictionary<int, string> read;
+        try
+        {
+            read = await ocr.RecognizeAsync(bytes, blankPages, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // OCR is an extra: without it the pages are counted as unread and the upload goes on.
+            app.Logger.LogWarning(ex, "OCR failed; the scanned pages are left unread.");
+            read = new Dictionary<int, string>();
+        }
+
         if (read.Count > 0)
         {
             var merged = pages.ToList();
@@ -726,7 +841,11 @@ static async Task SignInAsync(HttpContext http, AppDbContext db, string username
 {
     var user = await db.Users.AsNoTracking().FirstAsync(u => u.Username == username, ct);
     var identity = new ClaimsIdentity(
-        [new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()), new Claim(ClaimTypes.Name, user.Username)],
+        [
+            new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+            new Claim(ClaimTypes.Name, user.Username),
+            new Claim(SecurityStampClaim, user.SecurityStamp)
+        ],
         CookieAuthenticationDefaults.AuthenticationScheme);
     await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
 }
@@ -804,4 +923,10 @@ static IReadOnlyList<string> ParseFindings(string findingsJson)
     {
         return [];
     }
+}
+
+/// <summary>Set once the database schema is created and upgraded; requests wait for it.</summary>
+sealed class StartupState
+{
+    public volatile bool DatabaseReady;
 }

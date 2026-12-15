@@ -1,41 +1,56 @@
-using System.Collections.Concurrent;
-
 namespace MesLocalLlm.Infrastructure.Services;
 
 /// <summary>Locks a user name for a while after repeated wrong passwords. Kept in memory, so a restart clears it.</summary>
-public sealed class LoginThrottle
+/// <remarks>
+/// An attempt is counted when it starts, before the slow password check, so attempts sent at the same
+/// moment cannot all slip past the limit. A right password clears the count.
+/// </remarks>
+public sealed class LoginThrottle(TimeProvider? timeProvider = null)
 {
-    private const int MaxFailures = 5;
-    private static readonly TimeSpan LockTime = TimeSpan.FromMinutes(5);
+    public const int MaxAttempts = 5;
+    public static readonly TimeSpan LockTime = TimeSpan.FromMinutes(5);
 
-    private readonly ConcurrentDictionary<string, (int Failures, DateTimeOffset LockedUntil)> _state = new();
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, (int Attempts, DateTimeOffset LockedUntil)> _state = [];
 
-    public bool IsLocked(string username, out TimeSpan remaining)
+    /// <summary>
+    /// Counts one attempt for the user name. Returns false, with the time left, while the name is locked.
+    /// The attempt that reaches the limit is still allowed, and starts the lock.
+    /// </summary>
+    public bool TryBeginAttempt(string username, out TimeSpan remaining)
     {
         remaining = TimeSpan.Zero;
-        if (_state.TryGetValue(Key(username), out var s) && s.LockedUntil > DateTimeOffset.UtcNow)
+        var key = Key(username);
+        var now = _time.GetUtcNow();
+        lock (_gate)
         {
-            remaining = s.LockedUntil - DateTimeOffset.UtcNow;
+            var attempts = 0;
+            if (_state.TryGetValue(key, out var s))
+            {
+                if (s.LockedUntil > now)
+                {
+                    remaining = s.LockedUntil - now;
+                    return false;
+                }
+
+                // A lock that has run out starts counting again from zero.
+                attempts = s.LockedUntil == DateTimeOffset.MinValue ? s.Attempts : 0;
+            }
+
+            attempts++;
+            _state[key] = (attempts, attempts >= MaxAttempts ? now + LockTime : DateTimeOffset.MinValue);
             return true;
         }
-
-        return false;
     }
 
-    public void RecordFailure(string username)
+    public void RecordSuccess(string username)
     {
-        _state.AddOrUpdate(
-            Key(username),
-            _ => (1, DateTimeOffset.MinValue),
-            (_, s) =>
-            {
-                // A lock that has run out starts counting again from zero.
-                var failures = s.LockedUntil != DateTimeOffset.MinValue && s.LockedUntil <= DateTimeOffset.UtcNow ? 1 : s.Failures + 1;
-                return failures >= MaxFailures ? (0, DateTimeOffset.UtcNow + LockTime) : (failures, DateTimeOffset.MinValue);
-            });
+        lock (_gate)
+        {
+            _state.Remove(Key(username));
+        }
     }
-
-    public void RecordSuccess(string username) => _state.TryRemove(Key(username), out _);
 
     private static string Key(string username) => username.Trim().ToLowerInvariant();
 }
