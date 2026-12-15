@@ -3,7 +3,24 @@ using MesLocalLlm.Core.Enums;
 
 namespace MesLocalLlm.Core.Interfaces;
 
-public sealed record PdfExtractionResult(string Text, int PageCount);
+/// <param name="PageTexts">The text of each page, when the extractor reports pages separately.</param>
+public sealed record PdfExtractionResult(string Text, int PageCount, IReadOnlyList<string>? PageTexts = null)
+{
+    /// <summary>Joins page texts the way the extractor does, with a marker before every page but the first.</summary>
+    public static string JoinPages(IReadOnlyList<string> pages) =>
+        string.Join(Environment.NewLine, pages.Select((text, i) =>
+            i == 0 ? text : $"{Environment.NewLine}--- Page {i + 1} ---{Environment.NewLine}{text}")).Trim();
+}
+
+/// <summary>Reads text from page images, for scanned pages that have no text of their own.</summary>
+public interface IOcrService
+{
+    /// <summary>False when the language data is missing or the native libraries cannot load.</summary>
+    bool IsAvailable { get; }
+
+    /// <summary>Reads the given pages (numbered from 1). Pages that cannot be read are left out.</summary>
+    Task<IReadOnlyDictionary<int, string>> RecognizeAsync(byte[] pdf, IReadOnlyList<int> pageNumbers, CancellationToken cancellationToken);
+}
 
 public interface IPdfTextExtractor
 {

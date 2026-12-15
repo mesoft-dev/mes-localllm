@@ -9,18 +9,25 @@ import {
   AlertTriangle,
   Globe,
   CheckCircle2,
-  Lock
+  Lock,
+  LogOut,
+  Search
 } from 'lucide-react';
-import { api } from './api';
+import { ApiError, api } from './api';
 import type {
   AuditLogItem,
+  AuthStatus,
   DashboardSummary,
   DataEgressPolicy,
   DocumentDetail,
+  DocumentFilters,
   DocumentListItem,
+  ReviewDecision,
   SystemSettings
 } from './types';
 import { DocumentDetailDialog } from './components/DocumentDetailDialog';
+import { LoginScreen } from './components/LoginScreen';
+import { AccountSection } from './components/AccountSection';
 
 type Tab = 'documents' | 'logs' | 'settings';
 
@@ -33,10 +40,21 @@ function normalizePolicy(val: number | DataEgressPolicy): DataEgressPolicy {
   return val;
 }
 
-export default function App() {
+const EMPTY_FILTERS: DocumentFilters = { query: '', category: '', compliance: '', review: '' };
+const PAGE_SIZE = 50;
+
+function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () => void }) {
   const [activeTab, setActiveTab] = useState<Tab>('documents');
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [documents, setDocuments] = useState<DocumentListItem[]>([]);
+  const [docTotal, setDocTotal] = useState(0);
+  const [filters, setFilters] = useState<DocumentFilters>(EMPTY_FILTERS);
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+  const shownRef = useRef(0);
+  const filtersMounted = useRef(false);
+  const onSignedOutRef = useRef(onSignedOut);
+  onSignedOutRef.current = onSignedOut;
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [selectedDoc, setSelectedDoc] = useState<DocumentDetail | null>(null);
@@ -70,18 +88,29 @@ export default function App() {
   const [frontierApiKey, setFrontierApiKey] = useState('');
   const [defaultPolicy, setDefaultPolicy] = useState<DataEgressPolicy>('LocalOnly');
 
+  // An ended session sends the person back to the sign-in screen; anything else is shown as an error.
+  const fail = useCallback((err: unknown, fallback: string) => {
+    if (err instanceof ApiError && err.status === 401) {
+      onSignedOutRef.current();
+      return;
+    }
+    setError(err instanceof Error ? err.message : fallback);
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const [dash, docs, auditLogs, cfg] = await Promise.all([
         api.getDashboard(),
-        api.getDocuments(),
+        api.getDocuments(filtersRef.current, 0, Math.max(PAGE_SIZE, shownRef.current)),
         api.getLogs(),
         api.getSettings()
       ]);
       setSummary(dash);
-      setDocuments(docs);
+      setDocuments(docs.items);
+      setDocTotal(docs.total);
+      shownRef.current = docs.items.length;
       setLogs(auditLogs);
       setSettings(cfg);
 
@@ -101,15 +130,48 @@ export default function App() {
         setUploadPolicy(norm);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reach .NET API. Make sure backend is running on port 5080.');
+      fail(err, 'Unable to reach the backend.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fail]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  // Searching and filtering ask the server again, a moment after the last keystroke.
+  useEffect(() => {
+    if (!filtersMounted.current) {
+      filtersMounted.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      shownRef.current = 0;
+      api
+        .getDocuments(filters, 0, PAGE_SIZE)
+        .then((page) => {
+          setDocuments(page.items);
+          setDocTotal(page.total);
+          shownRef.current = page.items.length;
+        })
+        .catch((err) => fail(err, 'Search failed'));
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [filters, fail]);
+
+  const loadMore = async () => {
+    try {
+      const page = await api.getDocuments(filters, documents.length, PAGE_SIZE);
+      setDocuments((current) => [...current, ...page.items]);
+      setDocTotal(page.total);
+      shownRef.current = documents.length + page.items.length;
+    } catch (err) {
+      fail(err, 'Could not load more documents');
+    }
+  };
+
+  const hasFilters = Object.values(filters).some((v) => v.trim() !== '');
 
   // The file box is remounted empty after a tab switch, so forget the old choice too.
   useEffect(() => {
@@ -160,7 +222,7 @@ export default function App() {
         setError(result.summary ?? 'Processing failed.');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed');
+      fail(err, 'Upload failed');
     } finally {
       setUploading(false);
     }
@@ -171,7 +233,7 @@ export default function App() {
       const detail = await api.getDocument(id);
       setSelectedDoc(detail);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load document detail');
+      fail(err, 'Failed to load document detail');
     }
   };
 
@@ -195,7 +257,38 @@ export default function App() {
       setSettingsSavedMsg('Settings persisted to PostgreSQL and logged in audit trail.');
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save settings');
+      fail(err, 'Failed to save settings');
+    }
+  };
+
+  // The dialog shows these errors itself, because the banner is hidden behind it.
+  const handleReview = async (id: string, decision: ReviewDecision, note: string) => {
+    try {
+      await api.reviewDocument(id, decision, note);
+      setSelectedDoc(await api.getDocument(id));
+      await loadAll();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onSignedOutRef.current();
+      throw err;
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await api.deleteDocument(id);
+      setSelectedDoc(null);
+      await loadAll();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onSignedOutRef.current();
+      throw err;
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await api.logout();
+    } finally {
+      onSignedOut();
     }
   };
 
@@ -240,6 +333,17 @@ export default function App() {
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
+            <span className="text-xs text-slate-400">
+              Signed in as <span className="text-slate-200">{username}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign out
+            </button>
           </div>
         </div>
       </header>
@@ -264,7 +368,9 @@ export default function App() {
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
             <p className="text-xs font-medium text-slate-400">Total Documents</p>
             <p className="mt-2 text-3xl font-bold text-white">{summary?.totalDocuments ?? '—'}</p>
-            <p className="mt-1 text-xs text-slate-500">Stored in PostgreSQL</p>
+            <p className="mt-1 text-xs text-slate-500">
+              {summary ? `${summary.pendingReviewDocuments} awaiting your review` : 'Stored in PostgreSQL'}
+            </p>
           </div>
           <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-5">
             <p className="text-xs font-medium text-emerald-300">Zero Data Egress Rate</p>
@@ -402,6 +508,85 @@ export default function App() {
             </form>
 
             <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+              <div role="search" className="mb-4 flex flex-wrap items-end gap-3">
+                <div className="min-w-[220px] flex-1">
+                  <label htmlFor="doc-search" className="block text-xs font-semibold text-slate-300">
+                    Search documents
+                  </label>
+                  <div className="relative mt-1.5">
+                    <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-500" />
+                    <input
+                      id="doc-search"
+                      type="search"
+                      placeholder="File name, policy or claim number, or text inside"
+                      value={filters.query}
+                      onChange={(e) => setFilters({ ...filters, query: e.target.value })}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pr-3 pl-9 text-sm text-slate-100"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="filter-category" className="block text-xs font-semibold text-slate-300">
+                    Category
+                  </label>
+                  <select
+                    id="filter-category"
+                    value={filters.category}
+                    onChange={(e) => setFilters({ ...filters, category: e.target.value })}
+                    className="mt-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                  >
+                    <option value="">All</option>
+                    {['Policy', 'ClaimReport', 'DamageAssessment', 'RepairInvoice', 'HealthPreAuth', 'DisputeAppeal', 'Unknown'].map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="filter-compliance" className="block text-xs font-semibold text-slate-300">
+                    Verdict
+                  </label>
+                  <select
+                    id="filter-compliance"
+                    value={filters.compliance}
+                    onChange={(e) => setFilters({ ...filters, compliance: e.target.value })}
+                    className="mt-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                  >
+                    <option value="">All</option>
+                    {['Compliant', 'NeedsReview', 'NonCompliant', 'Pending'].map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="filter-review" className="block text-xs font-semibold text-slate-300">
+                    Your decision
+                  </label>
+                  <select
+                    id="filter-review"
+                    value={filters.review}
+                    onChange={(e) => setFilters({ ...filters, review: e.target.value })}
+                    className="mt-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                  >
+                    <option value="">All</option>
+                    <option value="Pending">Awaiting review</option>
+                    <option value="Approved">Approved</option>
+                    <option value="Rejected">Rejected</option>
+                  </select>
+                </div>
+                {hasFilters && (
+                  <button
+                    type="button"
+                    onClick={() => setFilters(EMPTY_FILTERS)}
+                    className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
               <div
                 tabIndex={0}
                 role="region"
@@ -410,7 +595,10 @@ export default function App() {
               >
                 <table className="responsive-table text-left text-sm">
                   <caption id="documents-table-caption" className="mb-3 text-left text-sm font-semibold text-slate-200">
-                    Processed Insurance Documents
+                    Processed Insurance Documents{' '}
+                    <span className="font-normal text-slate-500">
+                      ({documents.length} of {docTotal})
+                    </span>
                   </caption>
                   <thead className="bg-slate-900 text-xs tracking-wider text-slate-400 uppercase">
                     <tr>
@@ -428,9 +616,13 @@ export default function App() {
                       <tr>
                         <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
                           {summary ? (
-                            <>
-                              No documents processed yet. Upload a sample PDF from <code>ml-pipeline/data/generated_pdfs</code>.
-                            </>
+                            hasFilters ? (
+                              'No documents match your search.'
+                            ) : (
+                              <>
+                                No documents processed yet. Upload a sample PDF from <code>ml-pipeline/data/generated_pdfs</code>.
+                              </>
+                            )
                           ) : loading ? (
                             'Loading documents…'
                           ) : (
@@ -470,6 +662,19 @@ export default function App() {
                             >
                               {doc.status === 'Failed' ? 'Processing failed' : `${doc.complianceStatus} · ${doc.riskLevel}`}
                             </span>
+                            {doc.status === 'Completed' && (
+                              <div
+                                className={`mt-1 text-xs ${
+                                  doc.reviewDecision === 'Approved'
+                                    ? 'text-emerald-300'
+                                    : doc.reviewDecision === 'Rejected'
+                                      ? 'text-rose-300'
+                                      : 'text-slate-500'
+                                }`}
+                              >
+                                {doc.reviewDecision === 'Pending' ? 'Awaiting review' : doc.reviewDecision}
+                              </div>
+                            )}
                           </td>
                           <td data-label="Privacy / Egress" className="px-4 py-3">
                             {doc.dataLeftNetwork ? (
@@ -501,6 +706,17 @@ export default function App() {
                   </tbody>
                 </table>
               </div>
+              {documents.length < docTotal && (
+                <div className="mt-4 text-center">
+                  <button
+                    type="button"
+                    onClick={() => void loadMore()}
+                    className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                  >
+                    Show more ({docTotal - documents.length} left)
+                  </button>
+                </div>
+              )}
             </section>
           </div>
         )}
@@ -517,6 +733,7 @@ export default function App() {
                   <tr>
                     <th scope="col" className="border-b border-slate-800 px-4 py-3">Event</th>
                     <th scope="col" className="border-b border-slate-800 px-4 py-3">Severity</th>
+                    <th scope="col" className="border-b border-slate-800 px-4 py-3">User</th>
                     <th scope="col" className="border-b border-slate-800 px-4 py-3">Egress</th>
                     <th scope="col" className="border-b border-slate-800 px-4 py-3">Message</th>
                     <th scope="col" className="border-b border-slate-800 px-4 py-3">Timestamp</th>
@@ -530,6 +747,9 @@ export default function App() {
                       </th>
                       <td data-label="Severity" className="px-4 py-3 text-xs text-slate-300">
                         {log.severity}
+                      </td>
+                      <td data-label="User" className="px-4 py-3 text-xs text-slate-300">
+                        {log.actor ?? 'system'}
                       </td>
                       <td data-label="Egress" className="px-4 py-3 text-xs">
                         {log.dataLeftNetwork ? (
@@ -554,6 +774,7 @@ export default function App() {
 
         {/* Tab 3: Settings */}
         {activeTab === 'settings' && (
+          <div className="space-y-6">
           <form
             onSubmit={handleSaveSettings}
             onChange={() => {
@@ -688,10 +909,74 @@ export default function App() {
               </div>
             </section>
           </form>
+          <AccountSection username={username} />
+          </div>
         )}
       </main>
 
-      <DocumentDetailDialog document={selectedDoc} onClose={() => setSelectedDoc(null)} />
+      <DocumentDetailDialog
+        document={selectedDoc}
+        onClose={() => setSelectedDoc(null)}
+        onReview={handleReview}
+        onDelete={handleDelete}
+      />
     </div>
+  );
+}
+
+export default function App() {
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const check = useCallback(async () => {
+    setProblem(null);
+    try {
+      setAuth(await api.getAuthStatus());
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : 'Cannot reach the backend.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void check();
+  }, [check]);
+
+  if (problem) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-slate-100">
+        <div className="max-w-md space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-center">
+          <p role="alert" className="text-sm text-rose-200">
+            {problem}
+          </p>
+          <button
+            type="button"
+            onClick={() => void check()}
+            className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!auth) {
+    return <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">Loading…</div>;
+  }
+
+  if (!auth.authenticated) {
+    return (
+      <LoginScreen
+        setupRequired={auth.setupRequired}
+        onSignedIn={(name) => setAuth({ authenticated: true, username: name, setupRequired: false })}
+      />
+    );
+  }
+
+  return (
+    <MainApp
+      username={auth.username ?? ''}
+      onSignedOut={() => setAuth({ authenticated: false, username: null, setupRequired: false })}
+    />
   );
 }

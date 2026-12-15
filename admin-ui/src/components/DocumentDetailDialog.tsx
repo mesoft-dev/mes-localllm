@@ -1,15 +1,46 @@
-import { useEffect, useId, useRef } from 'react';
-import { ShieldCheck, Globe, Cpu, AlertTriangle, X } from 'lucide-react';
-import type { DocumentDetail } from '../types';
+import { useEffect, useId, useRef, useState } from 'react';
+import { ShieldCheck, Globe, Cpu, AlertTriangle, X, Trash2, ExternalLink } from 'lucide-react';
+import { api } from '../api';
+import type { DocumentDetail, ReviewDecision } from '../types';
 
 interface Props {
   document: DocumentDetail | null;
   onClose: () => void;
+  onReview: (id: string, decision: ReviewDecision, note: string) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
 }
 
-export function DocumentDetailDialog({ document, onClose }: Props) {
+export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showPdf, setShowPdf] = useState(false);
+
+  // A different document starts with a clean form.
+  const documentId = document?.id;
+  useEffect(() => {
+    setNote('');
+    setActionError(null);
+    setConfirmDelete(false);
+    setShowPdf(false);
+  }, [documentId]);
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await action();
+      setNote('');
+      setConfirmDelete(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'That did not work.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -128,6 +159,78 @@ export function DocumentDetailDialog({ document, onClose }: Props) {
               Uploaded {new Date(document.uploadedAtUtc).toLocaleString()} · Policy applied: {document.appliedEgressPolicy}
             </p>
 
+            {document.status === 'Completed' && (
+              <section
+                aria-labelledby="review-heading"
+                className={`rounded-xl border p-4 ${
+                  document.reviewDecision === 'Approved'
+                    ? 'border-emerald-500/40 bg-emerald-500/5'
+                    : document.reviewDecision === 'Rejected'
+                      ? 'border-rose-500/40 bg-rose-500/5'
+                      : 'border-slate-800 bg-slate-900/60'
+                }`}
+              >
+                <h2 id="review-heading" className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
+                  Your decision
+                </h2>
+                <p className="mt-2 font-semibold text-slate-100">
+                  {document.reviewDecision === 'Pending' ? 'Awaiting review' : document.reviewDecision}
+                  {document.reviewedBy && (
+                    <span className="ml-2 text-xs font-normal text-slate-400">
+                      by {document.reviewedBy}
+                      {document.reviewedAtUtc ? `, ${new Date(document.reviewedAtUtc).toLocaleString()}` : ''}
+                    </span>
+                  )}
+                </p>
+                {document.reviewNote && <p className="mt-1 text-slate-300">“{document.reviewNote}”</p>}
+
+                <label htmlFor="review-note" className="mt-3 block text-xs font-medium text-slate-300">
+                  Note (needed to reject, and to approve a high-risk document)
+                </label>
+                <textarea
+                  id="review-note"
+                  rows={2}
+                  maxLength={1000}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                />
+                {actionError && (
+                  <p role="alert" className="mt-2 text-xs text-rose-300">
+                    {actionError}
+                  </p>
+                )}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void run(() => onReview(document.id, 'Approved', note))}
+                    className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void run(() => onReview(document.id, 'Rejected', note))}
+                    className="rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                  >
+                    Reject
+                  </button>
+                  {document.reviewDecision !== 'Pending' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void run(() => onReview(document.id, 'Pending', ''))}
+                      className="rounded-lg border border-slate-700 px-4 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      Reopen
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
+
             <div className="flex flex-wrap gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200">
                 Category: {document.category} ({Math.round(document.classificationConfidence * 100)}%)
@@ -182,6 +285,44 @@ export function DocumentDetailDialog({ document, onClose }: Props) {
               </section>
             )}
 
+            <section aria-labelledby="original-heading" className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+              <h2 id="original-heading" className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
+                Original PDF
+              </h2>
+              {document.hasOriginalFile ? (
+                <>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowPdf((v) => !v)}
+                      className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                    >
+                      {showPdf ? 'Hide here' : 'Show here'}
+                    </button>
+                    <a
+                      href={api.documentFileUrl(document.id)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" /> Open in a new tab
+                    </a>
+                  </div>
+                  {showPdf && (
+                    <iframe
+                      src={api.documentFileUrl(document.id)}
+                      title={`Original PDF: ${document.fileName}`}
+                      className="mt-3 h-[28rem] w-full rounded-lg border border-slate-700 bg-white"
+                    />
+                  )}
+                </>
+              ) : (
+                <p className="mt-2 text-slate-400">
+                  The original file was not kept. Documents uploaded before this feature existed have none.
+                </p>
+              )}
+            </section>
+
             <section>
               <h2 className="mb-3 text-xs font-semibold tracking-wider text-slate-400 uppercase">
                 Microsoft Agent Framework Execution Trace ({document.agentSteps.length} Steps)
@@ -218,6 +359,50 @@ export function DocumentDetailDialog({ document, onClose }: Props) {
                   </div>
                 ))}
               </div>
+            </section>
+
+            <section aria-labelledby="delete-heading" className="rounded-xl border border-rose-500/30 p-4">
+              <h2 id="delete-heading" className="text-xs font-semibold tracking-wider text-rose-300 uppercase">
+                Delete
+              </h2>
+              {confirmDelete ? (
+                <div className="mt-2 space-y-3">
+                  <p className="text-slate-200">
+                    Delete this document, its stored PDF and its agent steps? This cannot be undone. The audit log keeps a record that
+                    you deleted it.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void run(() => onDelete(document.id))}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Yes, delete it
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className="rounded-lg border border-slate-700 px-4 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                    >
+                      Keep it
+                    </button>
+                  </div>
+                  {actionError && (
+                    <p role="alert" className="text-xs text-rose-300">
+                      {actionError}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/10"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete this document
+                </button>
+              )}
             </section>
           </div>
         </>

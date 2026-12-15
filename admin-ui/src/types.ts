@@ -1,11 +1,32 @@
 export type DataEgressPolicy = 'LocalOnly' | 'RedactedFrontier' | 'AllowFrontier';
 
+export type ReviewDecision = 'Pending' | 'Approved' | 'Rejected';
+
+export interface AuthStatus {
+  authenticated: boolean;
+  username: string | null;
+  setupRequired: boolean;
+}
+
+export interface DocumentFilters {
+  query: string;
+  category: string;
+  compliance: string;
+  review: string;
+}
+
+export interface DocumentListPage {
+  items: DocumentListItem[];
+  total: number;
+}
+
 export interface DashboardSummary {
   totalDocuments: number;
   localOnlyDocuments: number;
   frontierEscalatedDocuments: number;
   compliantDocuments: number;
   flaggedDocuments: number;
+  pendingReviewDocuments: number;
   zeroEgressPercentage: number;
   categoryBreakdown: Record<string, number>;
 }
@@ -28,6 +49,7 @@ export interface DocumentListItem {
   uploadedAtUtc: string;
   processedAtUtc: string | null;
   isDuplicate: boolean;
+  reviewDecision: ReviewDecision;
 }
 
 export interface AgentStepLog {
@@ -70,6 +92,13 @@ export interface DocumentDetail {
   uploadedAtUtc: string;
   processedAtUtc: string | null;
   agentSteps: AgentStepLog[];
+  reviewDecision: ReviewDecision;
+  reviewedBy: string | null;
+  reviewedAtUtc: string | null;
+  reviewNote: string | null;
+  ocrPages: number;
+  unreadPages: number;
+  hasOriginalFile: boolean;
 }
 
 export interface AuditLogItem {
@@ -77,6 +106,7 @@ export interface AuditLogItem {
   documentId: string | null;
   eventType: string;
   severity: string;
+  actor: string | null;
   message: string;
   dataLeftNetwork: boolean;
   metadataJson: string;

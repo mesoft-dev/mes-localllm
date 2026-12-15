@@ -109,9 +109,19 @@ public sealed class InsuranceDocumentWorkflow(
             flags.Add($"The same file was already uploaded as '{duplicate.FileName}' on {duplicate.UploadedAtUtc:yyyy-MM-dd HH:mm} UTC.");
         }
 
+        if (document.OcrPages > 0)
+        {
+            flags.Add($"{document.OcrPages} scanned page(s) were read by OCR, which can misread numbers and names. Compare them with the original PDF.");
+        }
+
+        if (document.UnreadPages > 0)
+        {
+            flags.Add($"{document.UnreadPages} page(s) have no text that could be read (scans or images), so they were not checked.");
+        }
+
         if (!DocumentChecks.HasReadableText(document.ExtractedText))
         {
-            flags.Insert(0, "No readable text was found. Scanned pages need OCR, which this system does not do.");
+            flags.Insert(0, "No readable text was found. If this is a scan, set up OCR (see the README) and upload it again.");
             document.Summary = "No readable text; the AI was not asked to judge this document.";
             document.ProcessedAtUtc = DateTimeOffset.UtcNow;
             document.Status = ProcessingStatus.Completed;

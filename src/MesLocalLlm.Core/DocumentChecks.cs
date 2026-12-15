@@ -23,6 +23,12 @@ public static partial class DocumentChecks
         RegexOptions.IgnoreCase)]
     private static partial Regex InstructionLike();
 
+    private const int MinPageCharacters = 10;
+
+    /// <summary>A page with next to no text is a scan or an image, not a page with little to say.</summary>
+    public static bool IsBlankPage(string pageText) =>
+        pageText.Count(c => !char.IsWhiteSpace(c)) < MinPageCharacters;
+
     public static bool HasReadableText(string text) =>
         PageMarker().Replace(text, string.Empty).Count(c => !char.IsWhiteSpace(c)) >= MinReadableCharacters;
 

@@ -27,6 +27,14 @@ public enum RiskLevel
     Critical = 3
 }
 
+/// <summary>A person's decision on a processed document.</summary>
+public enum ReviewDecision
+{
+    Pending = 0,
+    Approved = 1,
+    Rejected = 2
+}
+
 public enum ProcessingStatus
 {
     Queued = 0,

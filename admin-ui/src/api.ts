@@ -1,18 +1,32 @@
 import type {
   AuditLogItem,
+  AuthStatus,
   DashboardSummary,
   DataEgressPolicy,
   DocumentDetail,
-  DocumentListItem,
+  DocumentFilters,
+  DocumentListPage,
+  ReviewDecision,
   SystemSettings
 } from './types';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? 'http://localhost:5080';
+export const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? 'http://localhost:5080';
+
+/** An answer the server gave with an error status. 401 means the session has ended. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, init);
+    // The session cookie is set by the API, which is on another port.
+    res = await fetch(`${API_BASE}${path}`, { ...init, credentials: 'include' });
   } catch {
     throw new Error(`Cannot reach the backend at ${API_BASE}. Check that it is running, then press Refresh.`);
   }
@@ -24,15 +38,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Not a JSON error body; show it as it is.
     }
-    throw new Error(message || `Request failed with ${res.status}`);
+    throw new ApiError(message || `Request failed with ${res.status}`, res.status);
   }
   return res.json() as Promise<T>;
 }
 
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body)
+});
+
 export const api = {
+  getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
+  setupAccount: (username: string, password: string) => request<AuthStatus>('/api/auth/setup', json('POST', { username, password })),
+  login: (username: string, password: string) => request<AuthStatus>('/api/auth/login', json('POST', { username, password })),
+  logout: () => request<AuthStatus>('/api/auth/logout', { method: 'POST' }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ changed: boolean }>('/api/auth/password', json('POST', { currentPassword, newPassword })),
+
   getDashboard: () => request<DashboardSummary>('/api/dashboard'),
-  getDocuments: () => request<DocumentListItem[]>('/api/documents'),
+  getDocuments: (filters: DocumentFilters, skip = 0, take = 50) => {
+    const params = new URLSearchParams({ skip: String(skip), take: String(take) });
+    if (filters.query.trim()) params.set('query', filters.query.trim());
+    if (filters.category) params.set('category', filters.category);
+    if (filters.compliance) params.set('compliance', filters.compliance);
+    if (filters.review) params.set('review', filters.review);
+    return request<DocumentListPage>(`/api/documents?${params}`);
+  },
   getDocument: (id: string) => request<DocumentDetail>(`/api/documents/${id}`),
+  documentFileUrl: (id: string) => `${API_BASE}/api/documents/${id}/file`,
+  reviewDocument: (id: string, decision: ReviewDecision, note: string) =>
+    request<{ decision: string }>(`/api/documents/${id}/review`, json('POST', { decision, note })),
+  deleteDocument: (id: string) => request<{ deleted: boolean }>(`/api/documents/${id}`, { method: 'DELETE' }),
   getLogs: () => request<AuditLogItem[]>('/api/logs?take=100'),
   getSettings: () => request<SystemSettings>('/api/settings'),
   updateSettings: (payload: {
@@ -43,12 +81,7 @@ export const api = {
     frontierModel: string;
     frontierApiKey: string | null;
     defaultEgressPolicy: DataEgressPolicy;
-  }) =>
-    request<SystemSettings>('/api/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    }),
+  }) => request<SystemSettings>('/api/settings', json('PUT', payload)),
   uploadDocument: (file: File, egressPolicy: DataEgressPolicy, requestFrontierEscalation: boolean) => {
     const form = new FormData();
     form.append('file', file);

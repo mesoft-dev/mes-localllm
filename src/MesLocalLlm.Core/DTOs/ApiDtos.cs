@@ -8,6 +8,7 @@ public sealed record DashboardSummaryDto(
     int FrontierEscalatedDocuments,
     int CompliantDocuments,
     int FlaggedDocuments,
+    int PendingReviewDocuments,
     double ZeroEgressPercentage,
     Dictionary<string, int> CategoryBreakdown);
 
@@ -28,7 +29,10 @@ public sealed record DocumentListItemDto(
     bool FrontierEscalationExecuted,
     DateTimeOffset UploadedAtUtc,
     DateTimeOffset? ProcessedAtUtc,
-    bool IsDuplicate);
+    bool IsDuplicate,
+    string ReviewDecision);
+
+public sealed record DocumentListPageDto(IReadOnlyList<DocumentListItemDto> Items, int Total);
 
 public sealed record DocumentDetailDto(
     Guid Id,
@@ -55,7 +59,16 @@ public sealed record DocumentDetailDto(
     string ExtractedTextPreview,
     DateTimeOffset UploadedAtUtc,
     DateTimeOffset? ProcessedAtUtc,
-    IReadOnlyList<AgentStepLogDto> AgentSteps);
+    IReadOnlyList<AgentStepLogDto> AgentSteps,
+    string ReviewDecision,
+    string? ReviewedBy,
+    DateTimeOffset? ReviewedAtUtc,
+    string? ReviewNote,
+    int OcrPages,
+    int UnreadPages,
+    bool HasOriginalFile);
+
+public sealed record ReviewRequest(string Decision, string? Note);
 
 public sealed record AgentStepLogDto(
     Guid Id,
@@ -75,10 +88,15 @@ public sealed record AuditLogDto(
     Guid? DocumentId,
     string EventType,
     string Severity,
+    string? Actor,
     string Message,
     bool DataLeftNetwork,
     string MetadataJson,
     DateTimeOffset CreatedAtUtc);
+
+public sealed record Credentials(string Username, string Password);
+
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 
 public sealed record SystemSettingsDto(
     string LocalLlmEndpoint,

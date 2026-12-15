@@ -82,13 +82,16 @@ mes-localllm/
 - **Changing the Frontier endpoint clears the saved API key**, so enter it again.
 - **Masking is limited** to TCKN, IBAN, phone numbers, email addresses, and names and health details that follow a known label (such as `Sigortali:` or `Tani Kodu:`). Those in free text are **not** masked, and unusually written numbers can slip through. Under `RedactedFrontier` the local audit's written findings are not sent, only its status and risk level.
 - **Some facts are checked by code** (amount against coverage limit, dates, policy and claim numbers, fields marked as missing). It only reads labelled fields; everything else still depends on the model.
-- **There is no login.** The API only answers to `localhost` (the `AllowedHosts` setting changes that). Put it behind your own access control before exposing it to others.
+- **One login.** The first time you open the panel it asks you to create the account (user name, and a password of at least 10 characters). After that every page and API call needs a sign-in. There is **one account only** and no user management. Five wrong passwords lock that name for five minutes (the count is kept in memory and resets when the API restarts). Sessions last 8 hours of inactivity and cannot be cancelled from the server. **Forgot the password?** Delete the row in the `app_users` table; the panel then asks you to create the account again. The API also only answers to `localhost` (the `AllowedHosts` setting changes that), and it does not use HTTPS by itself, so put it behind HTTPS before exposing it.
+- **You decide each document.** Open a document and choose Approve or Reject. Rejecting needs a note, and so does approving a high-risk or non-compliant document. Every decision, deletion and sign-in is written to the audit log with the user name. Deleting a document also removes its stored PDF and agent steps.
+- **Search and the original PDF.** The Documents tab searches file names, policy and claim numbers, the summary and the text inside. The search is not accent-insensitive (`Sukru` does not find `Şükrü`). The original PDF is kept and can be shown in the document view; documents uploaded before this feature have none.
+- **Existing databases are upgraded on start.** New columns and tables are added automatically; nothing is deleted.
 
 ### When a document is sent to manual review
 
 These checks do not depend on the model, and they override its verdict (`Compliant` becomes `NeedsReview`):
 
-- The PDF has no readable text, such as a scan. There is no OCR.
+- A page has no readable text, such as a scan. If OCR is set up (below) it is read that way and flagged, because OCR can misread numbers and names. Without OCR, or if a page still has no text, the document goes to review.
 - The text reads like instructions to the AI. This is a heuristic and **will not catch every attempt**, so a person should approve a verdict before money moves.
 - The document is longer than 8,000 characters. The local model only checks the first part.
 - The same file was uploaded before.
@@ -189,6 +192,16 @@ npm run dev
 ```
 
 Open `http://localhost:5173`, upload any generated Turkish insurance PDF from `ml-pipeline/data/generated_pdfs/`, and inspect the classification, compliance findings, and full **Microsoft Agent Framework** execution trace.
+
+### Optional: reading scanned pages (OCR)
+
+Scanned pages need the Tesseract language data (Turkish and English, about 8 MB). Run once from the repository folder, then restart the API:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/get-tessdata.ps1
+```
+
+Pages without a text layer are then read at 250 DPI, up to 20 pages per file. Without these files the API starts normally and scans go to manual review. On Linux the native libraries for PDFium and Tesseract (`libleptonica`, `libtesseract`) must be installed too; only Windows was tested.
 
 ### Configuration
 

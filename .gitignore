@@ -29,3 +29,6 @@ uploads/
 *.log
 .DS_Store
 Thumbs.db
+
+# Language files for OCR, fetched by scripts/get-tessdata.ps1
+tessdata/*.traineddata

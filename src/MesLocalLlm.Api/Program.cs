@@ -1,7 +1,12 @@
+using System.Net.Mime;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using MesLocalLlm.Agents;
+
+
 using MesLocalLlm.Core;
 using MesLocalLlm.Core.DTOs;
 using MesLocalLlm.Core.Entities;
@@ -9,12 +14,17 @@ using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
 using MesLocalLlm.Infrastructure;
 using MesLocalLlm.Infrastructure.Data;
+using MesLocalLlm.Infrastructure.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddInsuranceAgents();
+builder.Services.AddSingleton<LoginThrottle>();
 
 // The admin panel sends enums as names ("LocalOnly"); numbers are still accepted.
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -28,9 +38,38 @@ builder.Services.AddCors(options =>
     {
         policy.WithOrigins(adminUiOrigins)
             .AllowAnyHeader()
-            .AllowAnyMethod();
+            .AllowAnyMethod()
+            .AllowCredentials();
     });
 });
+
+// The session lives in a cookie the page cannot read. The panel and the API share a site (localhost),
+// so the cookie is sent even though their ports differ.
+builder.Services
+    .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "mes.session";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        options.ExpireTimeSpan = TimeSpan.FromHours(8);
+        options.SlidingExpiration = true;
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+        options.Events.OnRedirectToAccessDenied = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        };
+    });
+
+// Everything needs a signed-in user unless an endpoint says otherwise, so new endpoints are safe by default.
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 
 var app = builder.Build();
 app.UseCors("AdminUi");
@@ -52,6 +91,9 @@ app.Use(async (context, next) =>
     await next();
 });
 
+app.UseAuthentication();
+app.UseAuthorization();
+
 // Ensure PostgreSQL schema exists on startup for frictionless local / Docker demo
 using (var scope = app.Services.CreateScope())
 {
@@ -59,6 +101,7 @@ using (var scope = app.Services.CreateScope())
     try
     {
         await db.Database.EnsureCreatedAsync();
+        await SchemaUpgrade.ApplyAsync(db);
         // Create the settings row now so parallel first requests do not race to insert it.
         await scope.ServiceProvider.GetRequiredService<ISettingsService>().GetSettingsAsync();
         // Nothing resumes a half-processed document after a restart, so say so.
@@ -75,29 +118,154 @@ using (var scope = app.Services.CreateScope())
 }
 
 var api = app.MapGroup("/api");
+var auth = api.MapGroup("/auth").AllowAnonymous();
 
-api.MapGet("/health", async (AppDbContext db, ISettingsService settingsService, CancellationToken ct) =>
+// Only one person may create the first account, and only while there are no accounts.
+var setupLock = new SemaphoreSlim(1, 1);
+
+auth.MapGet("/status", async (HttpContext http, AppDbContext db, CancellationToken ct) =>
+{
+    var setupRequired = !await db.Users.AnyAsync(ct);
+    var signedIn = http.User.Identity?.IsAuthenticated == true;
+    return Results.Ok(new { authenticated = signedIn, username = signedIn ? http.User.Identity!.Name : null, setupRequired });
+});
+
+auth.MapPost("/setup", async (Credentials req, HttpContext http, AppDbContext db, CancellationToken ct) =>
+{
+    var problem = ValidateNewCredentials(req.Username, req.Password);
+    if (problem is not null)
+    {
+        return Results.BadRequest(new { error = problem });
+    }
+
+    await setupLock.WaitAsync(ct);
+    try
+    {
+        if (await db.Users.AnyAsync(ct))
+        {
+            return Results.Conflict(new { error = "An account already exists. Sign in instead." });
+        }
+
+        db.Users.Add(new AppUser { Username = req.Username.Trim(), PasswordHash = PasswordHasher.Hash(req.Password) });
+        AddAudit(db, http, "AccountCreated", "Info", $"Created the first account '{req.Username.Trim()}'.", actor: req.Username.Trim());
+        await db.SaveChangesAsync(ct);
+    }
+    finally
+    {
+        setupLock.Release();
+    }
+
+    await SignInAsync(http, db, req.Username.Trim(), ct);
+    return Results.Ok(new { authenticated = true, username = req.Username.Trim(), setupRequired = false });
+});
+
+auth.MapPost("/login", async (Credentials req, HttpContext http, AppDbContext db, LoginThrottle throttle, CancellationToken ct) =>
+{
+    var name = (req.Username ?? string.Empty).Trim();
+    if (name.Length == 0 || name.Length > 64)
+    {
+        return Results.BadRequest(new { error = "Enter your user name and password." });
+    }
+
+    if (throttle.IsLocked(name, out var remaining))
+    {
+        return Results.Json(
+            new { error = $"Too many wrong passwords. Try again in {Math.Ceiling(remaining.TotalMinutes)} minute(s)." },
+            statusCode: StatusCodes.Status429TooManyRequests);
+    }
+
+    var user = await db.Users.FirstOrDefaultAsync(u => u.Username.ToLower() == name.ToLower(), ct);
+    var ok = user is not null && PasswordHasher.Verify(req.Password ?? string.Empty, user.PasswordHash);
+    if (user is null)
+    {
+        PasswordHasher.BurnTime();
+    }
+
+    if (!ok)
+    {
+        throttle.RecordFailure(name);
+        AddAudit(db, http, "LoginFailed", "Warning", $"Failed sign-in for '{GovernanceRules.Truncate(name, 64)}'.", actor: null);
+        await db.SaveChangesAsync(ct);
+        return Results.Json(new { error = "Wrong user name or password." }, statusCode: StatusCodes.Status401Unauthorized);
+    }
+
+    throttle.RecordSuccess(name);
+    await SignInAsync(http, db, user!.Username, ct);
+    AddAudit(db, http, "LoginSucceeded", "Info", $"'{user.Username}' signed in.", actor: user.Username);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { authenticated = true, username = user.Username, setupRequired = false });
+});
+
+auth.MapPost("/logout", async (HttpContext http, AppDbContext db, CancellationToken ct) =>
+{
+    var actor = http.User.Identity?.Name;
+    await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+    if (actor is not null)
+    {
+        AddAudit(db, http, "Logout", "Info", $"'{actor}' signed out.", actor);
+        await db.SaveChangesAsync(ct);
+    }
+
+    return Results.Ok(new { authenticated = false });
+});
+
+api.MapPost("/auth/password", async (ChangePasswordRequest req, HttpContext http, AppDbContext db, LoginThrottle throttle, CancellationToken ct) =>
+{
+    var name = http.User.Identity!.Name!;
+    var user = await db.Users.FirstOrDefaultAsync(u => u.Username == name, ct);
+    if (user is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    if (throttle.IsLocked(name, out _))
+    {
+        return Results.Json(new { error = "Too many wrong passwords. Try again later." }, statusCode: StatusCodes.Status429TooManyRequests);
+    }
+
+    if (!PasswordHasher.Verify(req.CurrentPassword ?? string.Empty, user.PasswordHash))
+    {
+        throttle.RecordFailure(name);
+        return Results.BadRequest(new { error = "The current password is wrong." });
+    }
+
+    var problem = ValidateNewCredentials(user.Username, req.NewPassword ?? string.Empty);
+    if (problem is not null)
+    {
+        return Results.BadRequest(new { error = problem });
+    }
+
+    throttle.RecordSuccess(name);
+    user.PasswordHash = PasswordHasher.Hash(req.NewPassword!);
+    AddAudit(db, http, "PasswordChanged", "Info", $"'{name}' changed the password.", name);
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { changed = true });
+});
+
+// Left open for monitoring, so it says nothing beyond whether the database answers.
+api.MapGet("/health", async (AppDbContext db, CancellationToken ct) =>
 {
     var dbHealthy = await db.Database.CanConnectAsync(ct);
-    var settings = dbHealthy ? await settingsService.GetSettingsAsync(ct) : null;
     return Results.Ok(new
     {
         status = dbHealthy ? "healthy" : "degraded",
         database = dbHealthy ? "connected" : "disconnected",
-        localModel = settings?.LocalLlmModel ?? "mesguard-insurance-lora",
-        defaultEgressPolicy = settings?.DefaultEgressPolicy.ToString() ?? "LocalOnly",
         timestampUtc = DateTimeOffset.UtcNow
     });
-});
+}).AllowAnonymous();
 
 api.MapGet("/dashboard", async (AppDbContext db, CancellationToken ct) =>
 {
-    var docs = await db.Documents.AsNoTracking().ToListAsync(ct);
+    var docs = await db.Documents
+        .AsNoTracking()
+        .Select(d => new { d.DataLeftNetwork, d.ComplianceStatus, d.Category, d.Status, d.ReviewDecision })
+        .ToListAsync(ct);
     var total = docs.Count;
     var localOnly = docs.Count(d => !d.DataLeftNetwork);
     var frontierEscalated = docs.Count(d => d.DataLeftNetwork);
     var compliant = docs.Count(d => d.ComplianceStatus == ComplianceStatus.Compliant);
     var flagged = docs.Count(d => d.ComplianceStatus is ComplianceStatus.NeedsReview or ComplianceStatus.NonCompliant);
+    var pendingReview = docs.Count(d => d.Status == ProcessingStatus.Completed && d.ReviewDecision == ReviewDecision.Pending);
     var zeroEgressPct = total == 0 ? 100.0 : Math.Round((double)localOnly / total * 100.0, 1);
 
     var breakdown = docs
@@ -110,15 +278,70 @@ api.MapGet("/dashboard", async (AppDbContext db, CancellationToken ct) =>
         frontierEscalated,
         compliant,
         flagged,
+        pendingReview,
         zeroEgressPct,
         breakdown));
 });
 
-api.MapGet("/documents", async (AppDbContext db, CancellationToken ct) =>
+api.MapGet("/documents", async (
+    AppDbContext db,
+    string? query,
+    string? category,
+    string? compliance,
+    string? review,
+    int take = 50,
+    int skip = 0,
+    CancellationToken ct = default) =>
 {
-    var items = await db.Documents
-        .AsNoTracking()
+    IQueryable<InsuranceDocument> docs = db.Documents.AsNoTracking();
+
+    if (!string.IsNullOrWhiteSpace(query))
+    {
+        // Typed text is matched literally: % and _ are not wildcards for the person searching.
+        var pattern = "%" + Regex.Replace(GovernanceRules.Truncate(query.Trim(), 100)!, @"[\\%_]", @"\$0") + "%";
+        docs = docs.Where(d =>
+            EF.Functions.ILike(d.FileName, pattern, "\\") ||
+            (d.PolicyNumber != null && EF.Functions.ILike(d.PolicyNumber, pattern, "\\")) ||
+            (d.ClaimNumber != null && EF.Functions.ILike(d.ClaimNumber, pattern, "\\")) ||
+            (d.Summary != null && EF.Functions.ILike(d.Summary, pattern, "\\")) ||
+            EF.Functions.ILike(d.ExtractedText, pattern, "\\"));
+    }
+
+    if (!string.IsNullOrWhiteSpace(category))
+    {
+        if (!Enum.TryParse<DocumentCategory>(category, true, out var parsed) || !Enum.IsDefined(parsed))
+        {
+            return Results.BadRequest(new { error = "Unknown category." });
+        }
+
+        docs = docs.Where(d => d.Category == parsed);
+    }
+
+    if (!string.IsNullOrWhiteSpace(compliance))
+    {
+        if (!Enum.TryParse<ComplianceStatus>(compliance, true, out var parsed) || !Enum.IsDefined(parsed))
+        {
+            return Results.BadRequest(new { error = "Unknown compliance status." });
+        }
+
+        docs = docs.Where(d => d.ComplianceStatus == parsed);
+    }
+
+    if (!string.IsNullOrWhiteSpace(review))
+    {
+        if (!Enum.TryParse<ReviewDecision>(review, true, out var parsed) || !Enum.IsDefined(parsed))
+        {
+            return Results.BadRequest(new { error = "Unknown review status." });
+        }
+
+        docs = docs.Where(d => d.ReviewDecision == parsed);
+    }
+
+    var total = await docs.CountAsync(ct);
+    var items = await docs
         .OrderByDescending(d => d.UploadedAtUtc)
+        .Skip(Math.Max(skip, 0))
+        .Take(Math.Clamp(take, 1, 200))
         .Select(d => new DocumentListItemDto(
             d.Id,
             d.FileName,
@@ -136,10 +359,11 @@ api.MapGet("/documents", async (AppDbContext db, CancellationToken ct) =>
             d.FrontierEscalationExecuted,
             d.UploadedAtUtc,
             d.ProcessedAtUtc,
-            db.Documents.Any(o => o.Sha256Hash == d.Sha256Hash && o.UploadedAtUtc < d.UploadedAtUtc && o.Status != ProcessingStatus.Failed)))
+            db.Documents.Any(o => o.Sha256Hash == d.Sha256Hash && o.UploadedAtUtc < d.UploadedAtUtc && o.Status != ProcessingStatus.Failed),
+            d.ReviewDecision.ToString()))
         .ToListAsync(ct);
 
-    return Results.Ok(items);
+    return Results.Ok(new DocumentListPageDto(items, total));
 });
 
 api.MapGet("/documents/{id:guid}", async (Guid id, AppDbContext db, CancellationToken ct) =>
@@ -154,6 +378,7 @@ api.MapGet("/documents/{id:guid}", async (Guid id, AppDbContext db, Cancellation
         return Results.NotFound();
     }
 
+    var hasFile = await db.DocumentFiles.AnyAsync(f => f.DocumentId == id, ct);
     var findings = ParseFindings(doc.FindingsJson);
     var preview = doc.ExtractedText.Length > 2000
         ? doc.ExtractedText[..2000] + "..."
@@ -195,14 +420,115 @@ api.MapGet("/documents/{id:guid}", async (Guid id, AppDbContext db, Cancellation
             s.Succeeded,
             s.ErrorMessage,
             s.OutputJson,
-            s.ExecutedAtUtc)).ToList());
+            s.ExecutedAtUtc)).ToList(),
+        doc.ReviewDecision.ToString(),
+        doc.ReviewedBy,
+        doc.ReviewedAtUtc,
+        doc.ReviewNote,
+        doc.OcrPages,
+        doc.UnreadPages,
+        hasFile);
 
     return Results.Ok(dto);
+});
+
+// The uploaded PDF, for comparing the AI's answer with the original.
+api.MapGet("/documents/{id:guid}/file", async (Guid id, HttpContext http, AppDbContext db, CancellationToken ct) =>
+{
+    var file = await db.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == id, ct);
+    var name = await db.Documents.AsNoTracking().Where(d => d.Id == id).Select(d => d.FileName).FirstOrDefaultAsync(ct);
+    if (file is null || name is null)
+    {
+        return Results.NotFound(new { error = "The original file is not stored. Documents uploaded before this feature have none." });
+    }
+
+    http.Response.Headers.XContentTypeOptions = "nosniff";
+    // Only the admin panel may show it in a frame.
+    http.Response.Headers.ContentSecurityPolicy = $"frame-ancestors {string.Join(' ', adminUiOrigins)}";
+    http.Response.Headers.ContentDisposition = new ContentDisposition { FileName = name, Inline = true }.ToString();
+    return Results.File(file.Content, "application/pdf");
+});
+
+api.MapPost("/documents/{id:guid}/review", async (Guid id, ReviewRequest req, HttpContext http, AppDbContext db, CancellationToken ct) =>
+{
+    if (!Enum.TryParse<ReviewDecision>(req.Decision, true, out var decision) || !Enum.IsDefined(decision))
+    {
+        return Results.BadRequest(new { error = "Decision must be Approved, Rejected or Pending." });
+    }
+
+    var note = string.IsNullOrWhiteSpace(req.Note) ? null : req.Note.Trim();
+    if (note?.Length > 1000)
+    {
+        return Results.BadRequest(new { error = "The note is limited to 1000 characters." });
+    }
+
+    var doc = await db.Documents.FirstOrDefaultAsync(d => d.Id == id, ct);
+    if (doc is null)
+    {
+        return Results.NotFound();
+    }
+
+    if (doc.Status != ProcessingStatus.Completed)
+    {
+        return Results.Conflict(new { error = "Only documents that finished processing can be reviewed." });
+    }
+
+    if (decision == ReviewDecision.Rejected && note is null)
+    {
+        return Results.BadRequest(new { error = "Say why the document is rejected." });
+    }
+
+    if (decision == ReviewDecision.Approved && note is null &&
+        (doc.RiskLevel >= RiskLevel.High || doc.ComplianceStatus == ComplianceStatus.NonCompliant))
+    {
+        return Results.BadRequest(new { error = "Say why a high-risk or non-compliant document is approved." });
+    }
+
+    var actor = http.User.Identity!.Name!;
+    var previous = doc.ReviewDecision;
+    doc.ReviewDecision = decision;
+    doc.ReviewedBy = decision == ReviewDecision.Pending ? null : actor;
+    doc.ReviewedAtUtc = decision == ReviewDecision.Pending ? null : DateTimeOffset.UtcNow;
+    doc.ReviewNote = decision == ReviewDecision.Pending ? null : note;
+
+    AddAudit(db, http, "DocumentReviewed", decision == ReviewDecision.Rejected ? "Warning" : "Info",
+        $"'{actor}' set '{doc.FileName}' to {decision} (was {previous}).",
+        actor, doc.Id, new { previous = previous.ToString(), decision = decision.ToString(), note });
+    await db.SaveChangesAsync(ct);
+
+    return Results.Ok(new { decision = decision.ToString(), reviewedBy = doc.ReviewedBy, reviewedAtUtc = doc.ReviewedAtUtc, reviewNote = doc.ReviewNote });
+});
+
+api.MapDelete("/documents/{id:guid}", async (Guid id, HttpContext http, AppDbContext db, CancellationToken ct) =>
+{
+    var doc = await db.Documents.AsNoTracking()
+        .Where(d => d.Id == id)
+        .Select(d => new { d.FileName, d.Sha256Hash, d.Status })
+        .FirstOrDefaultAsync(ct);
+    if (doc is null)
+    {
+        return Results.NotFound();
+    }
+
+    if (doc.Status is ProcessingStatus.Queued or ProcessingStatus.Processing)
+    {
+        return Results.Conflict(new { error = "The document is still being processed. Try again in a moment." });
+    }
+
+    // The steps and the stored PDF go with it. The audit log stays, and records who deleted what.
+    await db.Documents.Where(d => d.Id == id).ExecuteDeleteAsync(ct);
+    var actor = http.User.Identity!.Name!;
+    AddAudit(db, http, "DocumentDeleted", "Warning", $"'{actor}' deleted '{doc.FileName}'.",
+        actor, id, new { doc.FileName, doc.Sha256Hash });
+    await db.SaveChangesAsync(ct);
+
+    return Results.Ok(new { deleted = true });
 });
 
 api.MapPost("/documents/upload", async (
     HttpRequest request,
     IPdfTextExtractor pdfExtractor,
+    IOcrService ocr,
     AppDbContext db,
     IInsuranceAgentWorkflow workflow,
     CancellationToken ct) =>
@@ -263,19 +589,43 @@ api.MapPost("/documents/upload", async (
         return Results.BadRequest(new { error = "The file could not be read as a PDF." });
     }
 
+    // Pages with no text of their own are scans. Read them with OCR when it is set up.
+    var text = extracted.Text;
+    var pages = extracted.PageTexts ?? [];
+    var blankPages = Enumerable.Range(1, pages.Count).Where(p => DocumentChecks.IsBlankPage(pages[p - 1])).ToList();
+    var ocrPages = 0;
+    if (blankPages.Count > 0 && ocr.IsAvailable)
+    {
+        var read = await ocr.RecognizeAsync(bytes, blankPages, ct);
+        if (read.Count > 0)
+        {
+            var merged = pages.ToList();
+            foreach (var (page, pageText) in read)
+            {
+                merged[page - 1] = pageText;
+            }
+
+            text = PdfExtractionResult.JoinPages(merged);
+            ocrPages = read.Count;
+        }
+    }
+
     var doc = new InsuranceDocument
     {
         FileName = GovernanceRules.TruncateFileName(Path.GetFileName(file.FileName), 260),
         ContentType = GovernanceRules.Truncate(file.ContentType, 120) ?? "application/pdf",
         FileSizeBytes = file.Length,
         Sha256Hash = sha256,
-        ExtractedText = extracted.Text,
+        ExtractedText = text,
         PageCount = extracted.PageCount,
+        OcrPages = ocrPages,
+        UnreadPages = blankPages.Count - ocrPages,
         Status = ProcessingStatus.Queued,
         UploadedAtUtc = DateTimeOffset.UtcNow
     };
 
     db.Documents.Add(doc);
+    db.DocumentFiles.Add(new DocumentFile { DocumentId = doc.Id, Content = bytes });
     await db.SaveChangesAsync(ct);
 
     // Once stored, finish the job even if the browser tab closes, so nothing stays in "Processing".
@@ -306,6 +656,7 @@ api.MapGet("/logs", async (AppDbContext db, int take = 100, CancellationToken ct
             l.DocumentId,
             l.EventType,
             l.Severity,
+            l.Actor,
             l.Message,
             l.DataLeftNetwork,
             l.MetadataJson,
@@ -323,6 +674,7 @@ api.MapGet("/settings", async (ISettingsService settingsService, CancellationTok
 
 api.MapPut("/settings", async (
     UpdateSystemSettingsRequest req,
+    HttpContext http,
     ISettingsService settingsService,
     AppDbContext db,
     CancellationToken ct) =>
@@ -344,25 +696,58 @@ api.MapPut("/settings", async (
         DefaultEgressPolicy = req.DefaultEgressPolicy
     }, ct);
 
-    db.AuditLogs.Add(new AuditLog
-    {
-        EventType = "SettingsUpdated",
-        Severity = "Info",
-        Message = $"Updated LLM governance settings. LocalModel={updated.LocalLlmModel}, DefaultPolicy={updated.DefaultEgressPolicy}, FrontierEnabled={updated.FrontierEnabled}.",
-        DataLeftNetwork = false,
-        MetadataJson = JsonSerializer.Serialize(new
-        {
-            updated.LocalLlmModel,
-            updated.FrontierEnabled,
-            policy = updated.DefaultEgressPolicy.ToString()
-        })
-    });
+    AddAudit(db, http, "SettingsUpdated", "Info",
+        $"Updated LLM governance settings. LocalModel={updated.LocalLlmModel}, DefaultPolicy={updated.DefaultEgressPolicy}, FrontierEnabled={updated.FrontierEnabled}.",
+        http.User.Identity?.Name, null,
+        new { updated.LocalLlmModel, updated.FrontierEnabled, policy = updated.DefaultEgressPolicy.ToString() });
     await db.SaveChangesAsync(ct);
 
     return Results.Ok(ToSettingsDto(updated));
 });
 
 app.Run();
+
+static void AddAudit(AppDbContext db, HttpContext http, string eventType, string severity, string message,
+    string? actor, Guid? documentId = null, object? metadata = null)
+{
+    db.AuditLogs.Add(new AuditLog
+    {
+        DocumentId = documentId,
+        EventType = eventType,
+        Severity = severity,
+        Actor = actor,
+        Message = GovernanceRules.Truncate(message, 1000)!,
+        DataLeftNetwork = false,
+        MetadataJson = JsonSerializer.Serialize(new { metadata, ip = http.Connection.RemoteIpAddress?.ToString() })
+    });
+}
+
+static async Task SignInAsync(HttpContext http, AppDbContext db, string username, CancellationToken ct)
+{
+    var user = await db.Users.AsNoTracking().FirstAsync(u => u.Username == username, ct);
+    var identity = new ClaimsIdentity(
+        [new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()), new Claim(ClaimTypes.Name, user.Username)],
+        CookieAuthenticationDefaults.AuthenticationScheme);
+    await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
+}
+
+static string? ValidateNewCredentials(string? username, string? password)
+{
+    username = username?.Trim() ?? string.Empty;
+    if (!Regex.IsMatch(username, @"^[A-Za-z0-9._-]{3,64}$"))
+    {
+        return "The user name needs 3 to 64 letters, digits, dots, dashes or underscores.";
+    }
+
+    if (password is null || password.Length < 10 || password.Length > 128)
+    {
+        return "The password needs 10 to 128 characters.";
+    }
+
+    return password.Equals(username, StringComparison.OrdinalIgnoreCase)
+        ? "The password must differ from the user name."
+        : null;
+}
 
 static SystemSettingsDto ToSettingsDto(SystemSettings s)
 {
