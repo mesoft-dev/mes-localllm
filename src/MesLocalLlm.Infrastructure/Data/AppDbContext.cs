@@ -9,6 +9,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<AgentStepLog> AgentSteps => Set<AgentStepLog>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<SystemSettings> Settings => Set<SystemSettings>();
+    public DbSet<DocumentFile> DocumentFiles => Set<DocumentFile>();
+    public DbSet<AppUser> Users => Set<AppUser>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -29,6 +31,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.RiskLevel).HasConversion<string>().HasMaxLength(20);
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
             entity.Property(x => x.AppliedEgressPolicy).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.ReviewDecision).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.ReviewedBy).HasMaxLength(64);
+            entity.Property(x => x.ReviewNote).HasMaxLength(1000);
 
             entity.HasIndex(x => x.UploadedAtUtc);
             entity.HasIndex(x => x.Category);
@@ -36,10 +41,32 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => x.PolicyNumber);
         });
 
+        modelBuilder.Entity<DocumentFile>(entity =>
+        {
+            entity.ToTable("document_files");
+            entity.HasKey(x => x.DocumentId);
+            entity.HasOne<InsuranceDocument>()
+                .WithOne()
+                .HasForeignKey<DocumentFile>(x => x.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AppUser>(entity =>
+        {
+            entity.ToTable("app_users");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Username).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.PasswordHash).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.SecurityStamp).HasMaxLength(64).IsRequired();
+        });
+
         modelBuilder.Entity<AgentStepLog>(entity =>
         {
             entity.ToTable("agent_step_logs");
             entity.HasKey(x => x.Id);
+            // Ids are assigned in code; without this EF treats new steps added via
+            // document.AgentSteps as existing rows and issues UPDATE instead of INSERT.
+            entity.Property(x => x.Id).ValueGeneratedNever();
             entity.Property(x => x.AgentName).HasMaxLength(100).IsRequired();
             entity.Property(x => x.ModelName).HasMaxLength(120).IsRequired();
             entity.Property(x => x.ExecutionTarget).HasConversion<string>().HasMaxLength(30);
@@ -57,6 +84,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.ToTable("audit_logs");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.EventType).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(64);
             entity.Property(x => x.Severity).HasMaxLength(20).IsRequired();
             entity.Property(x => x.Message).HasMaxLength(1000).IsRequired();
             entity.HasIndex(x => x.CreatedAtUtc);

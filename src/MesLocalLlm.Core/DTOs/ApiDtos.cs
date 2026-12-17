@@ -8,6 +8,7 @@ public sealed record DashboardSummaryDto(
     int FrontierEscalatedDocuments,
     int CompliantDocuments,
     int FlaggedDocuments,
+    int PendingReviewDocuments,
     double ZeroEgressPercentage,
     Dictionary<string, int> CategoryBreakdown);
 
@@ -27,7 +28,11 @@ public sealed record DocumentListItemDto(
     bool FrontierEscalationRecommended,
     bool FrontierEscalationExecuted,
     DateTimeOffset UploadedAtUtc,
-    DateTimeOffset? ProcessedAtUtc);
+    DateTimeOffset? ProcessedAtUtc,
+    bool IsDuplicate,
+    string ReviewDecision);
+
+public sealed record DocumentListPageDto(IReadOnlyList<DocumentListItemDto> Items, int Total);
 
 public sealed record DocumentDetailDto(
     Guid Id,
@@ -54,7 +59,18 @@ public sealed record DocumentDetailDto(
     string ExtractedTextPreview,
     DateTimeOffset UploadedAtUtc,
     DateTimeOffset? ProcessedAtUtc,
-    IReadOnlyList<AgentStepLogDto> AgentSteps);
+    IReadOnlyList<AgentStepLogDto> AgentSteps,
+    string ReviewDecision,
+    string? ReviewedBy,
+    DateTimeOffset? ReviewedAtUtc,
+    string? ReviewNote,
+    int OcrPages,
+    int UnreadPages,
+    bool HasOriginalFile,
+    // Why approving needs a note (the API's own rule), or null when it does not.
+    string? ApprovalNoteReason);
+
+public sealed record ReviewRequest(string Decision, string? Note);
 
 public sealed record AgentStepLogDto(
     Guid Id,
@@ -74,10 +90,15 @@ public sealed record AuditLogDto(
     Guid? DocumentId,
     string EventType,
     string Severity,
+    string? Actor,
     string Message,
     bool DataLeftNetwork,
     string MetadataJson,
     DateTimeOffset CreatedAtUtc);
+
+public sealed record Credentials(string Username, string Password);
+
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 
 public sealed record SystemSettingsDto(
     string LocalLlmEndpoint,

@@ -1,6 +1,6 @@
-using System.Text;
 using MesLocalLlm.Core.Interfaces;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
 namespace MesLocalLlm.Infrastructure.Services;
 
@@ -14,21 +14,16 @@ public sealed class PdfPigTextExtractor : IPdfTextExtractor
         }
 
         using var document = PdfDocument.Open(pdfStream);
-        var sb = new StringBuilder();
-        var pageIndex = 0;
+        var pages = new List<string>();
+        var hasImages = new List<bool>();
 
+        // page.Text glues lines together (e.g. "98765432109Telefon"), which hides PII from the redactor.
         foreach (var page in document.GetPages())
         {
-            pageIndex++;
-            if (pageIndex > 1)
-            {
-                sb.AppendLine();
-                sb.AppendLine($"--- Page {pageIndex} ---");
-            }
-
-            sb.AppendLine(page.Text);
+            pages.Add(ContentOrderTextExtractor.GetText(page).Trim());
+            hasImages.Add(page.GetImages().Any());
         }
 
-        return new PdfExtractionResult(sb.ToString().Trim(), document.NumberOfPages);
+        return new PdfExtractionResult(PdfExtractionResult.JoinPages(pages), document.NumberOfPages, pages, hasImages);
     }
 }

@@ -19,8 +19,23 @@ public sealed class SettingsService(AppDbContext dbContext, IConfiguration confi
 
         var defaults = CreateDefaultsFromConfig();
         dbContext.Settings.Add(defaults);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return defaults;
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return defaults;
+        }
+        catch (DbUpdateException)
+        {
+            // Another request inserted the row first; use that one.
+            dbContext.Entry(defaults).State = EntityState.Detached;
+            var winner = await dbContext.Settings.AsNoTracking().FirstOrDefaultAsync(x => x.Id == 1, cancellationToken);
+            if (winner is null)
+            {
+                throw;
+            }
+
+            return winner;
+        }
     }
 
     public async Task<SystemSettings> UpdateSettingsAsync(SystemSettings updated, CancellationToken cancellationToken = default)
@@ -34,6 +49,12 @@ public sealed class SettingsService(AppDbContext dbContext, IConfiguration confi
         }
         else
         {
+            // A saved key must not follow the endpoint to a new address.
+            if (!string.Equals(existing.FrontierEndpoint.TrimEnd('/'), updated.FrontierEndpoint.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+            {
+                existing.FrontierApiKey = null;
+            }
+
             existing.LocalLlmEndpoint = updated.LocalLlmEndpoint.Trim();
             existing.LocalLlmModel = updated.LocalLlmModel.Trim();
             existing.FrontierEnabled = updated.FrontierEnabled;

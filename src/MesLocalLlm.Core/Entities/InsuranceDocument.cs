@@ -33,10 +33,39 @@ public sealed class InsuranceDocument
     public bool FrontierEscalationExecuted { get; set; }
     public string? FrontierAnalysisSummary { get; set; }
 
+    // Scanned pages: read by OCR, or without any text that could be read.
+    public int OcrPages { get; set; }
+    public int UnreadPages { get; set; }
+
+    // The decision of the person who reviewed the document.
+    public ReviewDecision ReviewDecision { get; set; } = ReviewDecision.Pending;
+    public string? ReviewedBy { get; set; }
+    public DateTimeOffset? ReviewedAtUtc { get; set; }
+    public string? ReviewNote { get; set; }
+
     public DateTimeOffset UploadedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? ProcessedAtUtc { get; set; }
 
     public List<AgentStepLog> AgentSteps { get; set; } = [];
+}
+
+/// <summary>The uploaded PDF, kept apart from the document row so that lists never load it.</summary>
+public sealed class DocumentFile
+{
+    public Guid DocumentId { get; set; }
+    public byte[] Content { get; set; } = [];
+}
+
+public sealed class AppUser
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Username { get; set; } = string.Empty;
+    public string PasswordHash { get; set; } = string.Empty;
+    /// <summary>Kept in every session cookie; changing it signs out every session made before.</summary>
+    public string SecurityStamp { get; set; } = NewSecurityStamp();
+    public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+
+    public static string NewSecurityStamp() => Guid.NewGuid().ToString("N");
 }
 
 public sealed class AgentStepLog
@@ -63,6 +92,8 @@ public sealed class AuditLog
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid? DocumentId { get; set; }
     public string EventType { get; set; } = string.Empty;
+    /// <summary>The signed-in user who caused the event; empty for events the system caused.</summary>
+    public string? Actor { get; set; }
     public string Severity { get; set; } = "Info";
     public string Message { get; set; } = string.Empty;
     public bool DataLeftNetwork { get; set; }
