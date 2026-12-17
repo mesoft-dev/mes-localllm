@@ -2,12 +2,15 @@ import { buildDocumentQueryParams } from './documentFilters';
 import type {
   AuditLogItem,
   AuthStatus,
+  CaseDetail,
+  CaseListItem,
   DashboardSummary,
   DataEgressPolicy,
   DocumentDetail,
   DocumentFilters,
   DocumentListPage,
   ReviewDecision,
+  ScenarioSummary,
   SystemSettings
 } from './types';
 
@@ -101,5 +104,31 @@ export const api = {
       headers,
       body: form
     });
-  }
+  },
+
+  getScenarios: () => request<ScenarioSummary[]>('/api/scenarios'),
+  getCases: (scenarioId?: string) => {
+    const query = scenarioId ? `?scenarioId=${encodeURIComponent(scenarioId)}` : '';
+    return request<CaseListItem[]>(`/api/cases${query}`);
+  },
+  createCase: (scenarioId: string, title?: string, scenarioVersion?: string) =>
+    request<CaseDetail>('/api/cases', json('POST', { scenarioId, scenarioVersion, title })),
+  getCase: (id: string) => request<CaseDetail>(`/api/cases/${id}`),
+  attachCaseDocument: (caseId: string, role: string, file: File) => {
+    const form = new FormData();
+    form.append('role', role);
+    form.append('file', file);
+    return request<CaseDetail>(`/api/cases/${caseId}/documents`, {
+      method: 'POST',
+      body: form
+    });
+  },
+  analyzeCase: (caseId: string) => request<CaseDetail>(`/api/cases/${caseId}/analyze`, { method: 'POST' }),
+  correctCaseField: (
+    caseId: string,
+    evidenceId: string,
+    payload: { rawValue: string | null; unit?: string | null; currency?: string | null; reason: string }
+  ) => request<CaseDetail>(`/api/cases/${caseId}/fields/${evidenceId}`, json('PATCH', payload)),
+  reviewCase: (caseId: string, decision: ReviewDecision, note: string) =>
+    request<CaseDetail>(`/api/cases/${caseId}/review`, json('POST', { decision, note }))
 };

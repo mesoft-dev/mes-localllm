@@ -1,0 +1,29 @@
+{
+  "scenarioId": "manufacturing.qc",
+  "version": "v1",
+  "egressPolicy": "LocalOnly",
+  "externalModelCalls": 0,
+  "cases": [
+    {
+      "id": "s2_mixed_rows",
+      "description": "Nominal 20,00 ± 0,05 mm: row 1 (20,05 mm) passes inclusively, row 2 (20,08 mm) exceeds by 0,03 mm, row 3 empty measurement is Unknown, row 4 unknown unit is Unknown",
+      "expectedOutcome": "Mismatch",
+      "expectedRows": [
+        { "rowIndex": 1, "outcome": "Pass", "difference": 0, "unit": "mm" },
+        { "rowIndex": 2, "outcome": "Mismatch", "difference": 0.03, "unit": "mm" },
+        { "rowIndex": 3, "outcome": "Unknown" },
+        { "rowIndex": 4, "outcome": "Unknown" }
+      ]
+    },
+    {
+      "id": "s2_all_within_tolerance",
+      "description": "All measured values within [19,95 .. 20,05] mm -> Pass",
+      "expectedOutcome": "Pass"
+    },
+    {
+      "id": "s2_missing_measurement_only",
+      "description": "Missing measurement without mismatch -> Unknown (never coerced to 0)",
+      "expectedOutcome": "Unknown"
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+"""
+Generates synthetic Turkish demo PDFs for S1 (Insurance Claim Comparison) and S2 (Manufacturing QC Report).
+Runs 100% offline using reportlab.
+"""
+
+from pathlib import Path
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def write_pdf(path: Path, title: str, lines: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    c = canvas.Canvas(str(path), pagesize=A4)
+    width, height = A4
+    c.setFont("Helvetica-Bold", 12)
+    c.drawString(44, height - 56, title)
+    c.line(44, height - 66, width - 44, height - 66)
+    c.setFont("Helvetica", 10)
+    y = height - 92
+    for line in lines:
+        c.drawString(44, y, line)
+        y -= 20
+    c.save()
+    print(f"Created {path}")
+
+
+def main() -> None:
+    # S1: Insurance Claim Comparison (100.000 TL limit, 90.000 TL adjuster, 112.000 TL invoice)
+    s1_dir = ROOT / "scenarios" / "insurance.claim" / "v1" / "samples"
+    write_pdf(
+        s1_dir / "s1_policy_100k.pdf",
+        "MESGUARD SIGORTA A.S. - KASKO POLICESI",
+        [
+            "Police No: MSG-2026-K-100500",
+            "Sigortali: Ali Veli | Vade: 01.01.2026 - 01.01.2027",
+            "Teminat Limiti: 100.000 TL",
+            "Kapsam: Kasko + Onarim Teminati",
+        ],
+    )
+    write_pdf(
+        s1_dir / "s1_adjuster_90k.pdf",
+        "MESGUARD SIGORTA A.S. - EKSPERTIZ RAPORU",
+        [
+            "Police No: MSG-2026-K-100500",
+            "Hasar Dosya No: HSR-2026-9001",
+            "Onaylanan Hasar Bedeli: 90.000 TL",
+            "Not: On camurluk, far ve kaput onarimi onaylanmistir.",
+        ],
+    )
+    write_pdf(
+        s1_dir / "s1_invoice_112k.pdf",
+        "ANADOLU OTO SERVIS - ONARIM FATURASI",
+        [
+            "Police No: MSG-2026-K-100500",
+            "Fatura No: AOS-2026-1120",
+            "Genel Toplam: 112.000 TL",
+        ],
+    )
+    write_pdf(
+        s1_dir / "s1_invoice_missing_currency.pdf",
+        "ANADOLU OTO SERVIS - ONARIM FATURASI (PARA BIRIMI EKSIK)",
+        [
+            "Police No: MSG-2026-K-100500",
+            "Fatura No: AOS-2026-1121",
+            "Genel Toplam: 88.000",
+        ],
+    )
+
+    # S2: Manufacturing QC Report (Nominal 20,00 ± 0,05 mm)
+    s2_dir = ROOT / "scenarios" / "manufacturing.qc" / "v1" / "samples"
+    write_pdf(
+        s2_dir / "s2_qc_report_mixed.pdf",
+        "MESOFT URETIM A.S. - KALITE KONTROL OLCUM RAPORU",
+        [
+            "Parca Kodu: P-4020 | Lot No: LOT-2026-088",
+            "Satir | Olcum Adi | Nominal | Tolerans | Olculen | Birim",
+            "1 | Cap | 20,00 | 0,05 | 20,05 | mm",
+            "2 | Cap | 20,00 | 0,05 | 20,08 | mm",
+            "3 | Cap | 20,00 | 0,05 | [EKSIK] | mm",
+            "4 | Boy | 50,00 | 0,10 | 50,02 | ?",
+        ],
+    )
+    write_pdf(
+        s2_dir / "s2_qc_report_pass.pdf",
+        "MESOFT URETIM A.S. - KALITE KONTROL OLCUM RAPORU (UYGUN)",
+        [
+            "Parca Kodu: P-4020 | Lot No: LOT-2026-089",
+            "Satir | Olcum Adi | Nominal | Tolerans | Olculen | Birim",
+            "1 | Cap | 20,00 | 0,05 | 19,95 | mm",
+            "2 | Cap | 20,00 | 0,05 | 20,05 | mm",
+        ],
+    )
+
+
+if __name__ == "__main__":
+    main()

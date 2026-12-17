@@ -11,6 +11,7 @@ public static class DependencyInjection
     {
         services.AddSingleton<ILlmChatClientFactory, LlmChatClientFactory>();
         services.AddScoped<IInsuranceAgentWorkflow, InsuranceDocumentWorkflow>();
+        services.AddScoped<IDocumentWorkflow, ScenarioCaseWorkflow>();
         return services;
     }
 }

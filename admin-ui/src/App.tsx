@@ -11,7 +11,8 @@ import {
   CheckCircle2,
   Lock,
   LogOut,
-  Search
+  Search,
+  Layers
 } from 'lucide-react';
 import { ApiError, api } from './api';
 import type {
@@ -28,10 +29,11 @@ import type {
 import { DocumentDetailDialog } from './components/DocumentDetailDialog';
 import { LoginScreen } from './components/LoginScreen';
 import { AccountSection } from './components/AccountSection';
+import { CasesWorkspace } from './components/CasesWorkspace';
 import { EMPTY_FILTERS, reviewDecisionLabel, statusOrVerdictLabel } from './documentFilters';
 import { createLatestOnly } from './latestOnly';
 
-type Tab = 'documents' | 'logs' | 'settings';
+type Tab = 'cases' | 'documents' | 'logs' | 'settings';
 
 const POLICY_OPTIONS: DataEgressPolicy[] = ['LocalOnly', 'RedactedFrontier', 'AllowFrontier'];
 
@@ -429,7 +431,18 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
         </section>
 
         {/* Navigation Tabs */}
-        <nav className="flex gap-2 border-b border-slate-800 pb-2">
+        <nav className="flex flex-wrap gap-2 border-b border-slate-800 pb-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('cases')}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${
+              activeTab === 'cases'
+                ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Layers className="h-4 w-4" /> Cases &amp; Scenarios
+          </button>
           <button
             type="button"
             onClick={() => setActiveTab('documents')}
@@ -464,6 +477,9 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
             <Settings className="h-4 w-4" /> LLM & Privacy Settings
           </button>
         </nav>
+
+        {/* Tab 0: Multi-Scenario Review Cases (Ü4) */}
+        {activeTab === 'cases' && <CasesWorkspace onError={fail} />}
 
         {/* Tab 1: Documents & Upload */}
         {activeTab === 'documents' && (

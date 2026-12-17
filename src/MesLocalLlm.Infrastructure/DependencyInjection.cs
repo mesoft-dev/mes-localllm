@@ -1,5 +1,7 @@
 using MesLocalLlm.Core.Interfaces;
+using MesLocalLlm.Core.Scenarios;
 using MesLocalLlm.Infrastructure.Data;
+using MesLocalLlm.Infrastructure.Scenarios;
 using MesLocalLlm.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -20,6 +22,7 @@ public static class DependencyInjection
         services.AddSingleton<IPdfTextExtractor, PdfPigTextExtractor>();
         services.AddSingleton<IPiiRedactor, TurkishPiiRedactor>();
         services.AddSingleton<IOcrService, TesseractOcrService>();
+        services.AddSingleton<IScenarioRegistry, FileSystemScenarioRegistry>();
         services.AddSingleton<UploadLockPool>();
         services.AddScoped<ISettingsService, SettingsService>();
         services.AddScoped<IDocumentDeletionService, DocumentDeletionService>();

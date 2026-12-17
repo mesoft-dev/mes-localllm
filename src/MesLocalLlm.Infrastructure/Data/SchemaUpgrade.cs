@@ -40,7 +40,102 @@ public static class SchemaUpgrade
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "DuplicateOfUploadedAtUtc" timestamp with time zone NULL""",
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "IdempotencyKey" varchar(128) NULL""",
         """CREATE INDEX IF NOT EXISTS ix_insurance_documents_sha256_hash ON insurance_documents ("Sha256Hash")""",
-        """CREATE UNIQUE INDEX IF NOT EXISTS ux_insurance_documents_idempotency_key ON insurance_documents ("IdempotencyKey") WHERE "IdempotencyKey" IS NOT NULL"""
+        """CREATE UNIQUE INDEX IF NOT EXISTS ux_insurance_documents_idempotency_key ON insurance_documents ("IdempotencyKey") WHERE "IdempotencyKey" IS NOT NULL""",
+        // Ü1: Legacy compatibility scenario mapping + sector-agnostic review cases, evidences, rules, revisions.
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ScenarioId" varchar(100) NULL DEFAULT 'insurance.claim.v1'""",
+        """
+        CREATE TABLE IF NOT EXISTS review_cases (
+            "Id" uuid PRIMARY KEY,
+            "Title" varchar(260) NOT NULL,
+            "ScenarioId" varchar(100) NOT NULL,
+            "ScenarioVersion" varchar(32) NOT NULL,
+            "ProcessingStatus" varchar(20) NOT NULL DEFAULT 'Queued',
+            "EvaluationOutcome" varchar(20) NOT NULL DEFAULT 'NotEvaluated',
+            "ReviewDecision" varchar(20) NOT NULL DEFAULT 'Pending',
+            "ProcessingError" varchar(1000) NULL,
+            "AppliedEgressPolicy" varchar(30) NOT NULL DEFAULT 'LocalOnly',
+            "DataLeftNetwork" boolean NOT NULL DEFAULT FALSE,
+            "CreatedBy" varchar(64) NULL,
+            "ReviewedBy" varchar(64) NULL,
+            "ReviewedAtUtc" timestamp with time zone NULL,
+            "ReviewNote" varchar(1000) NULL,
+            "CreatedAtUtc" timestamp with time zone NOT NULL,
+            "AnalyzedAtUtc" timestamp with time zone NULL)
+        """,
+        """CREATE INDEX IF NOT EXISTS ix_review_cases_created_at ON review_cases ("CreatedAtUtc")""",
+        """CREATE INDEX IF NOT EXISTS ix_review_cases_scenario_id ON review_cases ("ScenarioId")""",
+        """
+        CREATE TABLE IF NOT EXISTS case_documents (
+            "Id" uuid PRIMARY KEY,
+            "CaseId" uuid NOT NULL REFERENCES review_cases ("Id") ON DELETE CASCADE,
+            "DocumentId" uuid NOT NULL REFERENCES insurance_documents ("Id") ON DELETE CASCADE,
+            "Role" varchar(80) NOT NULL,
+            "DisplayOrder" integer NOT NULL DEFAULT 0,
+            "AttachedAtUtc" timestamp with time zone NOT NULL)
+        """,
+        """CREATE INDEX IF NOT EXISTS ix_case_documents_case_role ON case_documents ("CaseId", "Role")""",
+        """
+        CREATE TABLE IF NOT EXISTS case_field_evidences (
+            "Id" uuid PRIMARY KEY,
+            "CaseId" uuid NOT NULL REFERENCES review_cases ("Id") ON DELETE CASCADE,
+            "DocumentId" uuid NOT NULL,
+            "Role" varchar(80) NOT NULL,
+            "FieldKey" varchar(100) NOT NULL,
+            "RowIndex" integer NULL,
+            "RowKey" varchar(160) NULL,
+            "RawValue" varchar(500) NULL,
+            "NormalizedText" varchar(500) NULL,
+            "NormalizedNumber" numeric(18,6) NULL,
+            "Unit" varchar(40) NULL,
+            "Currency" varchar(16) NULL,
+            "PageNumber" integer NOT NULL DEFAULT 1,
+            "Quote" varchar(600) NULL,
+            "FromOcr" boolean NOT NULL DEFAULT FALSE,
+            "IsOverridden" boolean NOT NULL DEFAULT FALSE,
+            "OriginalRawValue" varchar(500) NULL,
+            "OverriddenBy" varchar(64) NULL,
+            "OverriddenAtUtc" timestamp with time zone NULL,
+            "OverrideReason" varchar(500) NULL)
+        """,
+        """CREATE INDEX IF NOT EXISTS ix_case_field_evidences_case_field ON case_field_evidences ("CaseId", "FieldKey")""",
+        """
+        CREATE TABLE IF NOT EXISTS case_rule_results (
+            "Id" uuid PRIMARY KEY,
+            "CaseId" uuid NOT NULL REFERENCES review_cases ("Id") ON DELETE CASCADE,
+            "RuleId" varchar(100) NOT NULL,
+            "RuleTitle" varchar(200) NOT NULL,
+            "ScenarioVersion" varchar(32) NOT NULL,
+            "RowIndex" integer NULL,
+            "GroupKey" varchar(200) NULL,
+            "Outcome" varchar(20) NOT NULL,
+            "Message" varchar(1000) NOT NULL,
+            "ExpectedValue" varchar(200) NULL,
+            "ActualValue" varchar(200) NULL,
+            "Difference" numeric(18,6) NULL,
+            "Unit" varchar(40) NULL,
+            "EvidenceIdsJson" text NOT NULL DEFAULT '[]',
+            "EvaluatedAtUtc" timestamp with time zone NOT NULL)
+        """,
+        """CREATE INDEX IF NOT EXISTS ix_case_rule_results_case_rule ON case_rule_results ("CaseId", "RuleId")""",
+        """
+        CREATE TABLE IF NOT EXISTS case_field_revisions (
+            "Id" uuid PRIMARY KEY,
+            "CaseId" uuid NOT NULL REFERENCES review_cases ("Id") ON DELETE CASCADE,
+            "FieldEvidenceId" uuid NOT NULL,
+            "FieldKey" varchar(100) NOT NULL,
+            "RowIndex" integer NULL,
+            "OldRawValue" varchar(500) NULL,
+            "NewRawValue" varchar(500) NULL,
+            "OldUnit" varchar(40) NULL,
+            "NewUnit" varchar(40) NULL,
+            "OldCurrency" varchar(16) NULL,
+            "NewCurrency" varchar(16) NULL,
+            "Actor" varchar(64) NOT NULL,
+            "Reason" varchar(500) NOT NULL,
+            "ScenarioVersion" varchar(32) NOT NULL,
+            "RevisedAtUtc" timestamp with time zone NOT NULL)
+        """,
+        """CREATE INDEX IF NOT EXISTS ix_case_field_revisions_case_time ON case_field_revisions ("CaseId", "RevisedAtUtc")"""
     ];
 
     public static async Task ApplyAsync(AppDbContext db, CancellationToken cancellationToken = default)

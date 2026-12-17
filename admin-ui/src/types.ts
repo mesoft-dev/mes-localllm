@@ -133,3 +133,141 @@ export interface SystemSettings {
   defaultEgressPolicy: number | DataEgressPolicy;
   updatedAtUtc: string;
 }
+
+export interface ScenarioRole {
+  id: string;
+  label: string;
+  minCount: number;
+  maxCount: number;
+  repeatingRows: boolean;
+}
+
+export interface ScenarioField {
+  key: string;
+  label: string;
+  role: string;
+  dataType: string;
+  repeating: boolean;
+  required: boolean;
+  showInTable: boolean;
+}
+
+export interface ScenarioRuleSummary {
+  id: string;
+  title: string;
+  operation: string;
+}
+
+export interface ScenarioSummary {
+  id: string;
+  version: string;
+  name: string;
+  description: string;
+  maxEgressPolicy: string;
+  roles: ScenarioRole[];
+  fields: ScenarioField[];
+  rules: ScenarioRuleSummary[];
+}
+
+export interface CaseListItem {
+  id: string;
+  title: string;
+  scenarioId: string;
+  scenarioVersion: string;
+  processingStatus: string;
+  evaluationOutcome: string;
+  reviewDecision: ReviewDecision;
+  documentCount: number;
+  mismatchCount: number;
+  unknownCount: number;
+  dataLeftNetwork: boolean;
+  createdAtUtc: string;
+  analyzedAtUtc: string | null;
+}
+
+export interface CaseDocumentItem {
+  id: string;
+  documentId: string;
+  role: string;
+  fileName: string;
+  pageCount: number;
+  ocrPages: number;
+  unreadPages: number;
+  hasOriginalFile: boolean;
+  attachedAtUtc: string;
+}
+
+export interface CaseFieldEvidenceItem {
+  id: string;
+  documentId: string;
+  role: string;
+  fieldKey: string;
+  rowIndex: number | null;
+  rowKey: string | null;
+  rawValue: string | null;
+  normalizedText: string | null;
+  normalizedNumber: number | null;
+  unit: string | null;
+  currency: string | null;
+  pageNumber: number;
+  quote: string | null;
+  fromOcr: boolean;
+  isOverridden: boolean;
+  originalRawValue: string | null;
+  overriddenBy: string | null;
+  overriddenAtUtc: string | null;
+  overrideReason: string | null;
+}
+
+export interface CaseRuleResultItem {
+  id: string;
+  ruleId: string;
+  ruleTitle: string;
+  scenarioVersion: string;
+  rowIndex: number | null;
+  groupKey: string | null;
+  outcome: 'NotEvaluated' | 'Pass' | 'Mismatch' | 'Unknown';
+  message: string;
+  expectedValue: string | null;
+  actualValue: string | null;
+  difference: number | null;
+  unit: string | null;
+  evidenceIds: string[];
+  evaluatedAtUtc: string;
+}
+
+export interface CaseFieldRevisionItem {
+  id: string;
+  fieldEvidenceId: string;
+  fieldKey: string;
+  rowIndex: number | null;
+  oldRawValue: string | null;
+  newRawValue: string | null;
+  actor: string;
+  reason: string;
+  scenarioVersion: string;
+  revisedAtUtc: string;
+}
+
+export interface CaseDetail {
+  id: string;
+  title: string;
+  scenarioId: string;
+  scenarioVersion: string;
+  processingStatus: string;
+  evaluationOutcome: string;
+  reviewDecision: ReviewDecision;
+  processingError: string | null;
+  appliedEgressPolicy: string;
+  dataLeftNetwork: boolean;
+  createdBy: string | null;
+  reviewedBy: string | null;
+  reviewedAtUtc: string | null;
+  reviewNote: string | null;
+  createdAtUtc: string;
+  analyzedAtUtc: string | null;
+  documents: CaseDocumentItem[];
+  fieldEvidences: CaseFieldEvidenceItem[];
+  ruleResults: CaseRuleResultItem[];
+  fieldRevisions: CaseFieldRevisionItem[];
+}

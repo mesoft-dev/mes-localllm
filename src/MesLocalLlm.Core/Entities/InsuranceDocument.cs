@@ -49,6 +49,9 @@ public sealed class InsuranceDocument
     public DateTimeOffset? DuplicateOfUploadedAtUtc { get; set; }
     public string? IdempotencyKey { get; set; }
 
+    // Legacy compatibility mapping to the versioned scenario model (default: insurance.claim.v1).
+    public string? ScenarioId { get; set; } = "insurance.claim.v1";
+
     public DateTimeOffset UploadedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? ProcessedAtUtc { get; set; }
 

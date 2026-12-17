@@ -11,6 +11,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<SystemSettings> Settings => Set<SystemSettings>();
     public DbSet<DocumentFile> DocumentFiles => Set<DocumentFile>();
     public DbSet<AppUser> Users => Set<AppUser>();
+    public DbSet<ReviewCase> Cases => Set<ReviewCase>();
+    public DbSet<CaseDocument> CaseDocuments => Set<CaseDocument>();
+    public DbSet<CaseFieldEvidence> CaseFieldEvidences => Set<CaseFieldEvidence>();
+    public DbSet<CaseRuleResult> CaseRuleResults => Set<CaseRuleResult>();
+    public DbSet<CaseFieldRevision> CaseFieldRevisions => Set<CaseFieldRevision>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -36,6 +41,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.ReviewNote).HasMaxLength(1000);
             entity.Property(x => x.DuplicateOfFileName).HasMaxLength(260);
             entity.Property(x => x.IdempotencyKey).HasMaxLength(128);
+            entity.Property(x => x.ScenarioId).HasMaxLength(100);
 
             entity.HasIndex(x => x.UploadedAtUtc);
             entity.HasIndex(x => x.Category);
@@ -108,6 +114,120 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.FrontierModel).HasMaxLength(120).IsRequired();
             entity.Property(x => x.FrontierApiKey).HasMaxLength(500);
             entity.Property(x => x.DefaultEgressPolicy).HasConversion<string>().HasMaxLength(30);
+        });
+
+        modelBuilder.Entity<ReviewCase>(entity =>
+        {
+            entity.ToTable("review_cases");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Title).HasMaxLength(260).IsRequired();
+            entity.Property(x => x.ScenarioId).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.ScenarioVersion).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.ProcessingStatus).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.EvaluationOutcome).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.ReviewDecision).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.AppliedEgressPolicy).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.ProcessingError).HasMaxLength(1000);
+            entity.Property(x => x.CreatedBy).HasMaxLength(64);
+            entity.Property(x => x.ReviewedBy).HasMaxLength(64);
+            entity.Property(x => x.ReviewNote).HasMaxLength(1000);
+
+            entity.HasIndex(x => x.CreatedAtUtc);
+            entity.HasIndex(x => x.ScenarioId);
+        });
+
+        modelBuilder.Entity<CaseDocument>(entity =>
+        {
+            entity.ToTable("case_documents");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.Role).HasMaxLength(80).IsRequired();
+
+            entity.HasOne(x => x.Case)
+                .WithMany(c => c.Documents)
+                .HasForeignKey(x => x.CaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Document)
+                .WithMany()
+                .HasForeignKey(x => x.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(x => new { x.CaseId, x.Role });
+        });
+
+        modelBuilder.Entity<CaseFieldEvidence>(entity =>
+        {
+            entity.ToTable("case_field_evidences");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.Role).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.FieldKey).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.RowKey).HasMaxLength(160);
+            entity.Property(x => x.RawValue).HasMaxLength(500);
+            entity.Property(x => x.NormalizedText).HasMaxLength(500);
+            entity.Property(x => x.NormalizedNumber).HasPrecision(18, 6);
+            entity.Property(x => x.Unit).HasMaxLength(40);
+            entity.Property(x => x.Currency).HasMaxLength(16);
+            entity.Property(x => x.Quote).HasMaxLength(600);
+            entity.Property(x => x.OriginalRawValue).HasMaxLength(500);
+            entity.Property(x => x.OverriddenBy).HasMaxLength(64);
+            entity.Property(x => x.OverrideReason).HasMaxLength(500);
+
+            entity.HasOne(x => x.Case)
+                .WithMany(c => c.FieldEvidences)
+                .HasForeignKey(x => x.CaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(x => new { x.CaseId, x.FieldKey });
+        });
+
+        modelBuilder.Entity<CaseRuleResult>(entity =>
+        {
+            entity.ToTable("case_rule_results");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.RuleId).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.RuleTitle).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.ScenarioVersion).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.GroupKey).HasMaxLength(200);
+            entity.Property(x => x.Outcome).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.Message).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.ExpectedValue).HasMaxLength(200);
+            entity.Property(x => x.ActualValue).HasMaxLength(200);
+            entity.Property(x => x.Difference).HasPrecision(18, 6);
+            entity.Property(x => x.Unit).HasMaxLength(40);
+
+            entity.HasOne(x => x.Case)
+                .WithMany(c => c.RuleResults)
+                .HasForeignKey(x => x.CaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(x => new { x.CaseId, x.RuleId });
+        });
+
+        modelBuilder.Entity<CaseFieldRevision>(entity =>
+        {
+            entity.ToTable("case_field_revisions");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.FieldKey).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.OldRawValue).HasMaxLength(500);
+            entity.Property(x => x.NewRawValue).HasMaxLength(500);
+            entity.Property(x => x.OldUnit).HasMaxLength(40);
+            entity.Property(x => x.NewUnit).HasMaxLength(40);
+            entity.Property(x => x.OldCurrency).HasMaxLength(16);
+            entity.Property(x => x.NewCurrency).HasMaxLength(16);
+            entity.Property(x => x.Actor).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.ScenarioVersion).HasMaxLength(32).IsRequired();
+
+            entity.HasOne(x => x.Case)
+                .WithMany(c => c.FieldRevisions)
+                .HasForeignKey(x => x.CaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(x => new { x.CaseId, x.RevisedAtUtc });
         });
     }
 }

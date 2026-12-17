@@ -65,6 +65,27 @@ public interface IInsuranceAgentWorkflow
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Sector-agnostic multi-document workflow driven by versioned declarative scenarios (Ü2/Ü3).
+/// </summary>
+public interface IDocumentWorkflow
+{
+    Task<ReviewCase> AnalyzeCaseAsync(
+        Guid caseId,
+        string? actor = null,
+        CancellationToken cancellationToken = default);
+
+    Task<ReviewCase> CorrectFieldAndReevaluateAsync(
+        Guid caseId,
+        Guid evidenceId,
+        string? newRawValue,
+        string? newUnit,
+        string? newCurrency,
+        string actor,
+        string reason,
+        CancellationToken cancellationToken = default);
+}
+
 public interface ISettingsService
 {
     Task<SystemSettings> GetSettingsAsync(CancellationToken cancellationToken = default);

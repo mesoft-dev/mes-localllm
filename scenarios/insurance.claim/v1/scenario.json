@@ -1,0 +1,138 @@
+{
+  "id": "insurance.claim",
+  "version": "v1",
+  "name": "Sigorta — Hasar Dosyası Karşılaştırması",
+  "description": "Poliçe, eksper raporu ve onarım faturasını aynı iş dosyasında karşılaştırır; teminat limiti ve eksper tutarı farklarını hesaplar. Ödeme kararı vermez.",
+  "maxEgressPolicy": "LocalOnly",
+  "optionalLocalModel": "mesguard-insurance-lora",
+  "extractionGuidance": "Extract Turkish insurance policy number, coverage limit, adjuster approved amount, repair invoice total amount, and currency (e.g. TRY/TL). Include exact page number and verbatim quote for every value. Never guess missing currency or numbers.",
+  "roles": [
+    {
+      "id": "policy",
+      "label": "Sigorta Poliçesi",
+      "minCount": 1,
+      "maxCount": 1,
+      "repeatingRows": false
+    },
+    {
+      "id": "adjuster_report",
+      "label": "Eksper Raporu",
+      "minCount": 1,
+      "maxCount": 1,
+      "repeatingRows": false
+    },
+    {
+      "id": "repair_invoice",
+      "label": "Onarım Faturası",
+      "minCount": 1,
+      "maxCount": 1,
+      "repeatingRows": false
+    }
+  ],
+  "fields": [
+    {
+      "key": "policy_number",
+      "label": "Poliçe No",
+      "role": "policy",
+      "dataType": "string",
+      "repeating": false,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Police No", "Poliçe No", "Police Numarasi"]
+    },
+    {
+      "key": "coverage_limit",
+      "label": "Teminat Limiti",
+      "role": "policy",
+      "dataType": "currency_amount",
+      "repeating": false,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Teminat Limiti", "Azami Teminat", "Police Limiti"]
+    },
+    {
+      "key": "policy_number",
+      "label": "Eksper Poliçe No",
+      "role": "adjuster_report",
+      "dataType": "string",
+      "repeating": false,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Police No", "Poliçe No"]
+    },
+    {
+      "key": "approved_amount",
+      "label": "Eksper Onay Bedeli",
+      "role": "adjuster_report",
+      "dataType": "currency_amount",
+      "repeating": false,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Eksper Bedeli", "Onaylanan Hasar Bedeli", "Eksper Onay Tutari", "Ekspertiz Bedeli"]
+    },
+    {
+      "key": "policy_number",
+      "label": "Fatura Poliçe No",
+      "role": "repair_invoice",
+      "dataType": "string",
+      "repeating": false,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Police No", "Poliçe No"]
+    },
+    {
+      "key": "invoice_amount",
+      "label": "Fatura Tutarı",
+      "role": "repair_invoice",
+      "dataType": "currency_amount",
+      "repeating": false,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Genel Toplam", "Fatura Tutari", "Toplam Tutar", "Onarim Tutari"]
+    }
+  ],
+  "rules": [
+    {
+      "id": "policy_number_match_adjuster",
+      "title": "Poliçe No Eşleşmesi (Poliçe ↔ Eksper)",
+      "operation": "equals",
+      "leftRole": "policy",
+      "leftFieldKey": "policy_number",
+      "rightRole": "adjuster_report",
+      "rightFieldKey": "policy_number",
+      "description": "Eksper raporundaki poliçe numarası poliçe belgesiyle eşleşmelidir."
+    },
+    {
+      "id": "policy_number_match_invoice",
+      "title": "Poliçe No Eşleşmesi (Poliçe ↔ Fatura)",
+      "operation": "equals",
+      "leftRole": "policy",
+      "leftFieldKey": "policy_number",
+      "rightRole": "repair_invoice",
+      "rightFieldKey": "policy_number",
+      "description": "Onarım faturasındaki poliçe numarası poliçe belgesiyle eşleşmelidir."
+    },
+    {
+      "id": "invoice_vs_policy_limit",
+      "title": "Fatura Tutarı ↔ Poliçe Teminat Limiti",
+      "operation": "difference_max",
+      "leftRole": "repair_invoice",
+      "leftFieldKey": "invoice_amount",
+      "rightRole": "policy",
+      "rightFieldKey": "coverage_limit",
+      "requireSameCurrency": true,
+      "description": "Fatura tutarı aynı para birimindeki poliçe teminat limitini aşmamalıdır."
+    },
+    {
+      "id": "invoice_vs_adjuster_amount",
+      "title": "Fatura Tutarı ↔ Eksper Onay Bedeli",
+      "operation": "difference_max",
+      "leftRole": "repair_invoice",
+      "leftFieldKey": "invoice_amount",
+      "rightRole": "adjuster_report",
+      "rightFieldKey": "approved_amount",
+      "requireSameCurrency": true,
+      "description": "Fatura tutarı aynı para birimindeki eksper onay bedelini aşmamalıdır."
+    }
+  ]
+}

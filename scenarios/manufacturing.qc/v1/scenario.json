@@ -1,0 +1,104 @@
+{
+  "id": "manufacturing.qc",
+  "version": "v1",
+  "name": "Üretim — Kalite Kontrol Raporu",
+  "description": "Ölçüm raporundaki tekrarlanan tablo satırlarını nominal değer ± tolerans aralığıyla (sınırlar dahil) karşılaştırır. Lot serbest bırakma kararı mühendise bırakılır.",
+  "maxEgressPolicy": "LocalOnly",
+  "extractionGuidance": "Extract repeating quality measurement table rows: part_code, lot_number, measurement_name, nominal_value, tolerance_value, measured_value, and unit (e.g. mm). Support Turkish decimal commas (e.g. 20,05). Never replace missing measured values with zero; leave null.",
+  "roles": [
+    {
+      "id": "qc_report",
+      "label": "Kalite Ölçüm Raporu",
+      "minCount": 1,
+      "maxCount": 1,
+      "repeatingRows": true
+    }
+  ],
+  "fields": [
+    {
+      "key": "part_code",
+      "label": "Parça Kodu",
+      "role": "qc_report",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Parca Kodu", "Parça Kodu"]
+    },
+    {
+      "key": "lot_number",
+      "label": "Lot No",
+      "role": "qc_report",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Lot", "Lot No"]
+    },
+    {
+      "key": "measurement_name",
+      "label": "Ölçüm Adı",
+      "role": "qc_report",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Olcum Adi", "Ölçüm Adı", "Olcum"]
+    },
+    {
+      "key": "nominal_value",
+      "label": "Nominal Değer",
+      "role": "qc_report",
+      "dataType": "decimal",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Nominal", "Nominal Deger"]
+    },
+    {
+      "key": "tolerance_value",
+      "label": "Tolerans (±)",
+      "role": "qc_report",
+      "dataType": "decimal",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Tolerans", "Tol"]
+    },
+    {
+      "key": "measured_value",
+      "label": "Ölçülen Değer",
+      "role": "qc_report",
+      "dataType": "decimal",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Olculen", "Ölçülen Değer", "Olculen Deger"]
+    },
+    {
+      "key": "unit",
+      "label": "Birim",
+      "role": "qc_report",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Birim", "Unit"]
+    }
+  ],
+  "rules": [
+    {
+      "id": "measurement_within_tolerance",
+      "title": "Nominal ± Tolerans Aralık Kontrolü",
+      "operation": "range_tolerance",
+      "role": "qc_report",
+      "rowLabelFieldKey": "measurement_name",
+      "nominalFieldKey": "nominal_value",
+      "toleranceFieldKey": "tolerance_value",
+      "measuredFieldKey": "measured_value",
+      "unitFieldKey": "unit",
+      "requireKnownUnit": true,
+      "description": "Her satırda ölçülen değer [nominal - tolerans, nominal + tolerans] aralığında olmalıdır (sınırlar dahil). Eksik ölçüm veya bilinmeyen birim belirsiz (Unknown) olarak işaretlenir."
+    }
+  ]
+}

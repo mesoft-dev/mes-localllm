@@ -1,0 +1,36 @@
+{
+  "scenarioId": "insurance.claim",
+  "version": "v1",
+  "egressPolicy": "LocalOnly",
+  "externalModelCalls": 0,
+  "cases": [
+    {
+      "id": "s1_over_limit_and_adjuster",
+      "description": "100.000 TL limit, 90.000 TL adjuster, 112.000 TL invoice -> two separate mismatches (+12.000 and +22.000 TL)",
+      "expectedOutcome": "Mismatch",
+      "expectedRules": {
+        "policy_number_match_adjuster": { "outcome": "Pass" },
+        "policy_number_match_invoice": { "outcome": "Pass" },
+        "invoice_vs_policy_limit": { "outcome": "Mismatch", "difference": 12000, "unit": "TRY" },
+        "invoice_vs_adjuster_amount": { "outcome": "Mismatch", "difference": 22000, "unit": "TRY" }
+      },
+      "afterCorrectionTo92000Try": {
+        "expectedOutcome": "Mismatch",
+        "expectedRules": {
+          "invoice_vs_policy_limit": { "outcome": "Pass", "difference": -8000, "unit": "TRY" },
+          "invoice_vs_adjuster_amount": { "outcome": "Mismatch", "difference": 2000, "unit": "TRY" }
+        }
+      }
+    },
+    {
+      "id": "s1_compliant",
+      "description": "100.000 TL limit, 90.000 TL adjuster, 88.000 TL invoice -> all rules pass",
+      "expectedOutcome": "Pass"
+    },
+    {
+      "id": "s1_missing_currency",
+      "description": "Invoice amount lacks currency -> comparison outcome must be Unknown",
+      "expectedOutcome": "Unknown"
+    }
+  ]
+}

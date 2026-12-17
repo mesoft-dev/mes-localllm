@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using MesLocalLlm.Agents;
+using MesLocalLlm.Api.Endpoints;
 
 
 using MesLocalLlm.Core;
@@ -874,6 +875,8 @@ api.MapPut("/settings", async (
 
     return Results.Ok(ToSettingsDto(updated));
 });
+
+api.MapCaseEndpoints();
 
 app.Run();
 

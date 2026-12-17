@@ -61,10 +61,10 @@ Bu bölüm savunma ve ürün gereksinimi önerileridir. Mevcut `LocalOnly` varsa
 
 ### Uygulama sırası
 
-1. **[ ] Ü1 · Belge ve inceleme kaydı.** `InsuranceDocument` içindeki ortak bilgileri `Document` modeline ayır. `Case` bir inceleme işini, `CaseDocument` o işteki belgenin rolünü temsil etsin. Tek PDF yüklenince de bir iş oluşturulabilsin. `Case` üzerinde senaryo kimliği, sürüm ve durum tut. İşlem hatası, kural sonucu ve insan kararı ayrı kalsın.
-2. **[ ] Ü2 · Sürümlü senaryo tanımı.** `IInsuranceAgentWorkflow` yerine ortak bir `IDocumentWorkflow` tanımla. Önerilen `scenarios/<id>/v1/` dizininde belge rolleri, alan şeması, istemler, kurallar ve test örnekleri bulunsun. Tanımları başlangıçta doğrula. Bilinmeyen alan veya işlem içeren senaryoyu etkinleştirme. İlk sürümde kullanıcı senaryoyu seçsin. Her senaryo için ayrı model eğitmek zorunlu olmasın.
-3. **[ ] Ü3 · Kanıt ve kurallar.** Her alan için belge, sayfa, varsa tablo satırı, ham değer, normalize değer, birim ve OCR bilgisini sakla. Model değerleri çıkarsın. Hesapları kod yapsın. İlk işlemler zorunlu alan, eşitlik, aralık, fark ve anahtara göre gruplu toplam olsun. Sonuçlar `Pass`, `Mismatch` veya `Unknown` olsun. Eksik veri sıfıra çevrilmesin. Serbest kod çalıştıran kural dosyası kullanma.
-4. **[ ] Ü4 · Ortak API ve panel.** `GET /api/scenarios` etkin tanımları listelesin. `POST /api/cases` seçimi kaydetsin. Belge ekleme ve analizi başlatma ayrı adımlar olsun. Panel şemadan alanları ve tablo kolonlarını üretsin. Bulguya tıklanınca PDF sayfası ve alıntı açılsın. Düzeltmede yalnızca ilgili kontrolleri yeniden hesapla. Eski değer, uzman, gerekçe ve kural sürümü korunsun.
+1. **[x] Ü1 · Belge ve inceleme kaydı.** `InsuranceDocument` içindeki ortak bilgileri `Document` modeline ayır. `Case` bir inceleme işini, `CaseDocument` o işteki belgenin rolünü temsil etsin. Tek PDF yüklenince de bir iş oluşturulabilsin. `Case` üzerinde senaryo kimliği, sürüm ve durum tut. İşlem hatası, kural sonucu ve insan kararı ayrı kalsın.
+2. **[x] Ü2 · Sürümlü senaryo tanımı.** `IInsuranceAgentWorkflow` yerine ortak bir `IDocumentWorkflow` tanımla. Önerilen `scenarios/<id>/v1/` dizininde belge rolleri, alan şeması, istemler, kurallar ve test örnekleri bulunsun. Tanımları başlangıçta doğrula. Bilinmeyen alan veya işlem içeren senaryoyu etkinleştirme. İlk sürümde kullanıcı senaryoyu seçsin. Her senaryo için ayrı model eğitmek zorunlu olmasın.
+3. **[x] Ü3 · Kanıt ve kurallar.** Her alan için belge, sayfa, varsa tablo satırı, ham değer, normalize değer, birim ve OCR bilgisini sakla. Model değerleri çıkarsın. Hesapları kod yapsın. İlk işlemler zorunlu alan, eşitlik, aralık, fark ve anahtara göre gruplu toplam olsun. Sonuçlar `Pass`, `Mismatch` veya `Unknown` olsun. Eksik veri sıfıra çevrilmesin. Serbest kod çalıştıran kural dosyası kullanma.
+4. **[x] Ü4 · Ortak API ve panel.** `GET /api/scenarios` etkin tanımları listelesin. `POST /api/cases` seçimi kaydetsin. Belge ekleme ve analizi başlatma ayrı adımlar olsun. Panel şemadan alanları ve tablo kolonlarını üretsin. Bulguya tıklanınca PDF sayfası ve alıntı açılsın. Düzeltmede yalnızca ilgili kontrolleri yeniden hesapla. Eski değer, uzman, gerekçe ve kural sürümü korunsun.
 
 **Geçiş planı** — `DocumentCategory`, `DocumentFacts` içindeki poliçe ve hasar kuralları, `AgentOutputs.cs` içindeki sigorta alanları ile mevcut LoRA seçimini sigorta senaryosuna taşı. `ApiDtos.cs`, `admin-ui/src/types.ts` ve `App.tsx` içindeki sabit alanları kademeli değiştir. Eski belgelere `insurance.claim.v1` eşlemesi yap. Geçmiş belgeleri otomatik gruplayıp yeniden analiz etme. Eski API'nin poliçe, hasar ve TL alanlarını geçiş süresince uyumluluk katmanında döndür. Eski belge kimliklerinin, PDF'lerin ve kararların değişmediğini test et.
 
@@ -74,14 +74,14 @@ Bu bölüm savunma ve ürün gereksinimi önerileridir. Mevcut `LocalOnly` varsa
 
 Her demo için sentetik PDF'ler, beklenen alanları ve bulguları içeren bir `expected.json` ve kısa çalıştırma yönergesi hazırla. Aşağıdaki sayılar örnek test verisidir. Model ve OCR dosyaları önceden yerelde hazır olsun. Üç demo aynı kurulumda internet bağlantısı olmadan çalışmalı.
 
-### [ ] S1 · Sigorta — Hasar dosyası karşılaştırması
+### [x] S1 · Sigorta — Hasar dosyası karşılaştırması
 
 - **Kullanıcı ve belgeler** — Hasar uzmanı bir poliçe, bir eksper raporu ve bir onarım faturası seçer. Belgeleri aynı işe kullanıcı bağlar.
 - **Kural** — Poliçe numarasını ve kapsamı doğrula. Aynı para birimi ve hesaplama esasındaki fatura tutarını limit ve eksper tutarıyla ayrı karşılaştır.
 - **Kabul** — 100.000 TL limit, 90.000 TL eksper bedeli ve 112.000 TL faturada iki ayrı fark göster. Fatura limitin 12.000 TL, eksper bedelinin 22.000 TL üzerinde. Uzman faturayı 92.000 TL olarak düzeltince yalnızca 2.000 TL eksper farkı kalsın. Para birimi eksikse sonuç belirsiz olsun. Ödeme kararı üretme.
 - **Pilot ölçümü** — Dosya başına inceleme süresi ve uzmanların doğruladığı kritik farkların yakalanma oranı.
 
-### [ ] S2 · Üretim — Kalite kontrol raporu
+### [x] S2 · Üretim — Kalite kontrol raporu
 
 - **Kullanıcı ve belge** — Kalite mühendisi bir ölçüm raporu yükler. Parça kodu, lot, ölçüm adı, nominal değer, tolerans, ölçülen değer ve birim satır bazında çıkarılır.
 - **Kural** — Her satırda ölçümü nominal değer ± tolerans aralığıyla karşılaştır. Sınırlar dahil olsun. Türkçe ondalık virgülü destekle. Birimi bilinmeyen satırı incelemeye ayır.
