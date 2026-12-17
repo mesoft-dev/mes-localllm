@@ -21,6 +21,7 @@ ml-pipeline/outputs/
 ml-pipeline/models/
 ml-pipeline/data/generated_pdfs/*.pdf
 !ml-pipeline/data/generated_pdfs/.gitkeep
+scenarios/**/samples/*.pdf
 
 # Runtime & Secrets
 .env
