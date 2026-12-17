@@ -1,3 +1,4 @@
+import { buildDocumentQueryParams } from './documentFilters';
 import type {
   AuditLogItem,
   AuthStatus,
@@ -59,18 +60,17 @@ export const api = {
 
   getDashboard: () => request<DashboardSummary>('/api/dashboard'),
   getDocuments: (filters: DocumentFilters, skip = 0, take = 50) => {
-    const params = new URLSearchParams({ skip: String(skip), take: String(take) });
-    if (filters.query.trim()) params.set('query', filters.query.trim());
-    if (filters.category) params.set('category', filters.category);
-    if (filters.compliance) params.set('compliance', filters.compliance);
-    if (filters.review) params.set('review', filters.review);
+    const params = buildDocumentQueryParams(filters, skip, take);
     return request<DocumentListPage>(`/api/documents?${params}`);
   },
   getDocument: (id: string) => request<DocumentDetail>(`/api/documents/${id}`),
   documentFileUrl: (id: string) => `${API_BASE}/api/documents/${id}/file`,
   reviewDocument: (id: string, decision: ReviewDecision, note: string) =>
     request<{ decision: string }>(`/api/documents/${id}/review`, json('POST', { decision, note })),
-  deleteDocument: (id: string) => request<{ deleted: boolean }>(`/api/documents/${id}`, { method: 'DELETE' }),
+  deleteDocument: (id: string, reason?: string) => {
+    const query = reason?.trim() ? `?reason=${encodeURIComponent(reason.trim())}` : '';
+    return request<{ deleted: boolean }>(`/api/documents/${id}${query}`, { method: 'DELETE' });
+  },
   getLogs: () => request<AuditLogItem[]>('/api/logs?take=100'),
   getSettings: () => request<SystemSettings>('/api/settings'),
   updateSettings: (payload: {
@@ -82,13 +82,23 @@ export const api = {
     frontierApiKey: string | null;
     defaultEgressPolicy: DataEgressPolicy;
   }) => request<SystemSettings>('/api/settings', json('PUT', payload)),
-  uploadDocument: (file: File, egressPolicy: DataEgressPolicy, requestFrontierEscalation: boolean) => {
+  uploadDocument: (
+    file: File,
+    egressPolicy: DataEgressPolicy,
+    requestFrontierEscalation: boolean,
+    idempotencyKey?: string
+  ) => {
     const form = new FormData();
     form.append('file', file);
     form.append('egressPolicy', egressPolicy);
     form.append('requestFrontierEscalation', String(requestFrontierEscalation));
+    const headers: Record<string, string> = {};
+    if (idempotencyKey) {
+      headers['Idempotency-Key'] = idempotencyKey;
+    }
     return request<{ id: string; status: string; summary: string | null; frontierEscalationExecuted: boolean }>('/api/documents/upload', {
       method: 'POST',
+      headers,
       body: form
     });
   }

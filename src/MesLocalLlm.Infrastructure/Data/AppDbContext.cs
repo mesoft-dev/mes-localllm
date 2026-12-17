@@ -34,11 +34,17 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.ReviewDecision).HasConversion<string>().HasMaxLength(20);
             entity.Property(x => x.ReviewedBy).HasMaxLength(64);
             entity.Property(x => x.ReviewNote).HasMaxLength(1000);
+            entity.Property(x => x.DuplicateOfFileName).HasMaxLength(260);
+            entity.Property(x => x.IdempotencyKey).HasMaxLength(128);
 
             entity.HasIndex(x => x.UploadedAtUtc);
             entity.HasIndex(x => x.Category);
             entity.HasIndex(x => x.ComplianceStatus);
             entity.HasIndex(x => x.PolicyNumber);
+            entity.HasIndex(x => x.Sha256Hash);
+            entity.HasIndex(x => x.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
         });
 
         modelBuilder.Entity<DocumentFile>(entity =>
@@ -70,6 +76,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.AgentName).HasMaxLength(100).IsRequired();
             entity.Property(x => x.ModelName).HasMaxLength(120).IsRequired();
             entity.Property(x => x.ExecutionTarget).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.ValidationError).HasMaxLength(1000);
 
             entity.HasOne(x => x.InsuranceDocument)
                 .WithMany(d => d.AgentSteps)

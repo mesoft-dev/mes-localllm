@@ -9,7 +9,7 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddInsuranceAgents(this IServiceCollection services)
     {
-        services.AddSingleton<LlmChatClientFactory>();
+        services.AddSingleton<ILlmChatClientFactory, LlmChatClientFactory>();
         services.AddScoped<IInsuranceAgentWorkflow, InsuranceDocumentWorkflow>();
         return services;
     }

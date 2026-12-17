@@ -7,7 +7,7 @@ interface Props {
   document: DocumentDetail | null;
   onClose: () => void;
   onReview: (id: string, decision: ReviewDecision, note: string) => Promise<void>;
-  onDelete: (id: string) => Promise<void>;
+  onDelete: (id: string, reason?: string) => Promise<void>;
 }
 
 export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: Props) {
@@ -18,6 +18,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
   // Each error is shown next to the action that caused it, and nowhere else.
   const [actionError, setActionError] = useState<{ where: 'review' | 'delete'; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteReason, setDeleteReason] = useState('');
   const [showPdf, setShowPdf] = useState(false);
 
   // A different document starts with a clean form.
@@ -26,6 +27,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
     setNote('');
     setActionError(null);
     setConfirmDelete(false);
+    setDeleteReason('');
     setShowPdf(false);
   }, [documentId]);
 
@@ -134,18 +136,24 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                   className={`mt-1 font-semibold ${
                     document.status === 'Failed' || document.complianceStatus === 'NonCompliant'
                       ? 'text-rose-300'
-                      : document.complianceStatus === 'Compliant'
-                        ? 'text-emerald-300'
-                        : 'text-amber-300'
+                      : document.status !== 'Completed'
+                        ? 'text-slate-300'
+                        : document.complianceStatus === 'Compliant'
+                          ? 'text-emerald-300'
+                          : 'text-amber-300'
                   }`}
                 >
-                  {document.status === 'Failed' ? 'Processing failed' : document.complianceStatus}
+                  {document.status === 'Failed'
+                    ? 'Processing failed'
+                    : document.status !== 'Completed'
+                      ? document.status
+                      : document.complianceStatus}
                 </dd>
               </div>
               <div>
                 <dt className="text-xs text-slate-400">Risk level</dt>
                 <dd className="mt-1 font-semibold text-slate-100">
-                  {document.status === 'Failed' ? '—' : document.riskLevel}
+                  {document.status !== 'Completed' ? '—' : document.riskLevel}
                 </dd>
               </div>
               <div>
@@ -260,6 +268,11 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                   KVKK PII Detected ({document.piiRedactedCount} fields)
                 </span>
               )}
+              {document.isDuplicate && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-300 ring-1 ring-amber-500/30">
+                  Duplicate of {document.duplicateOfFileName ?? document.duplicateOfId ?? 'earlier upload'}
+                </span>
+              )}
             </div>
 
             {document.summary && (
@@ -348,6 +361,11 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       </div>
                       <div className="flex items-center gap-2 text-xs text-slate-400">
                         <span>{step.durationMs} ms</span>
+                        {!step.succeeded ? (
+                          <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-rose-300">Call failed</span>
+                        ) : step.outputValid === false ? (
+                          <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-amber-300">Invalid output</span>
+                        ) : null}
                         <span
                           className={`rounded-full px-2 py-0.5 ${
                             step.dataLeftNetwork
@@ -359,6 +377,9 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                         </span>
                       </div>
                     </div>
+                    {step.validationError && (
+                      <p className="mt-2 text-xs text-amber-300">Validation: {step.validationError}</p>
+                    )}
                     <pre className="mt-3 overflow-x-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-300">
                       {step.outputJson}
                     </pre>
@@ -377,11 +398,25 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                     Delete this document, its stored PDF and its agent steps? This cannot be undone. The audit log keeps a record that
                     you deleted it.
                   </p>
+                  <div>
+                    <label htmlFor="delete-reason" className="block text-xs font-medium text-slate-300">
+                      Reason (optional, saved in the audit log)
+                    </label>
+                    <input
+                      id="delete-reason"
+                      type="text"
+                      maxLength={300}
+                      value={deleteReason}
+                      onChange={(e) => setDeleteReason(e.target.value)}
+                      placeholder="e.g. Uploaded wrong file or duplicate test"
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+                    />
+                  </div>
                   <div className="flex gap-2">
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void run('delete', () => onDelete(document.id))}
+                      onClick={() => void run('delete', () => onDelete(document.id, deleteReason))}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" /> Yes, delete it

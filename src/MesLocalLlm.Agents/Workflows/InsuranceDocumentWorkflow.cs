@@ -22,7 +22,7 @@ public sealed class InsuranceDocumentWorkflow(
     AppDbContext dbContext,
     ISettingsService settingsService,
     IPiiRedactor piiRedactor,
-    LlmChatClientFactory clientFactory,
+    ILlmChatClientFactory clientFactory,
     ILogger<InsuranceDocumentWorkflow> logger) : IInsuranceAgentWorkflow
 {
     private const string ClassifierInstructions = """
@@ -102,15 +102,22 @@ public sealed class InsuranceDocumentWorkflow(
         {
             // Checks that do not depend on the model. Anything flagged here goes to a person.
             var flags = new List<string>();
-            var duplicate = await dbContext.Documents
-                .AsNoTracking()
-                .Where(d => d.Sha256Hash == document.Sha256Hash && d.Id != document.Id && d.Status != ProcessingStatus.Failed)
-                .OrderBy(d => d.UploadedAtUtc)
-                .Select(d => new { d.FileName, d.UploadedAtUtc })
-                .FirstOrDefaultAsync(cancellationToken);
-            if (duplicate is not null)
+            if (document.DuplicateOfId is not null)
             {
-                flags.Add($"The same file was already uploaded as '{duplicate.FileName}' on {duplicate.UploadedAtUtc:yyyy-MM-dd HH:mm} UTC.");
+                var origName = document.DuplicateOfFileName ?? document.DuplicateOfId.Value.ToString();
+                var uploadedNote = document.DuplicateOfUploadedAtUtc is DateTimeOffset ts
+                    ? $" on {ts:yyyy-MM-dd HH:mm} UTC"
+                    : string.Empty;
+                flags.Add($"The same file was already uploaded as '{origName}'{uploadedNote}.");
+                AddAuditLog(document.Id, "DuplicateDetected", "Warning",
+                    $"'{document.FileName}' is a duplicate of '{origName}' ({document.DuplicateOfId}).",
+                    dataLeftNetwork: false,
+                    new
+                    {
+                        duplicateOfId = document.DuplicateOfId,
+                        duplicateOfFileName = document.DuplicateOfFileName,
+                        duplicateOfUploadedAtUtc = document.DuplicateOfUploadedAtUtc
+                    });
             }
 
             if (document.OcrPages > 0)
@@ -178,7 +185,7 @@ public sealed class InsuranceDocumentWorkflow(
                 name: "LocalClassifierAgent");
 
             var classificationPrompt = $"File: {document.FileName}\n\nDocument Text:\n<{tag}>\n{modelText}\n</{tag}>";
-            var (_, classRaw) = await ExecuteAgentStepAsync(
+            var (classStep, classRaw) = await ExecuteAgentStepAsync(
                 document,
                 stepOrder: 1,
                 agent: classifierAgent,
@@ -188,17 +195,28 @@ public sealed class InsuranceDocumentWorkflow(
                 dataLeftNetwork: false,
                 cancellationToken);
 
-            var classOutput = AgentJsonParser.TryParse<ClassificationAgentOutput>(classRaw);
-            if (classOutput is not null)
+            var classValidation = AgentOutputValidators.ValidateClassification(classRaw);
+            classStep.OutputValid = classValidation.IsValid;
+            classStep.ValidationError = GovernanceRules.Truncate(classValidation.ErrorSummary, 1000);
+
+            if (classValidation.IsValid && classValidation.Value is { } classOutput)
             {
-                document.Category = Enum.TryParse<DocumentCategory>(classOutput.Category, true, out var cat)
-                    ? cat
-                    : DocumentCategory.Unknown;
-                document.ClassificationConfidence = Math.Clamp(classOutput.Confidence, 0, 1);
+                document.Category = classOutput.Category;
+                document.ClassificationConfidence = classOutput.Confidence;
                 document.PolicyNumber = GovernanceRules.Truncate(classOutput.PolicyNumber, 64);
                 document.ClaimNumber = GovernanceRules.Truncate(classOutput.ClaimNumber, 64);
                 document.TotalAmountTry = classOutput.TotalAmountTry;
                 document.Summary = classOutput.Summary;
+            }
+            else
+            {
+                document.Category = DocumentCategory.Unknown;
+                document.ClassificationConfidence = 0;
+                flags.Add($"The local classification AI returned an invalid response ({classValidation.ErrorSummary}). Check this document manually.");
+                AddAuditLog(document.Id, "ModelOutputInvalid", "Warning",
+                    $"LocalClassifierAgent returned an invalid response for '{document.FileName}': {classValidation.ErrorSummary}",
+                    dataLeftNetwork: false,
+                    new { agent = classStep.AgentName, errors = classValidation.Errors });
             }
 
             // What code read wins; a number the model made up is dropped.
@@ -222,7 +240,7 @@ public sealed class InsuranceDocumentWorkflow(
                 </{tag}>
                 """;
 
-            var (_, auditRaw) = await ExecuteAgentStepAsync(
+            var (auditStep, auditRaw) = await ExecuteAgentStepAsync(
                 document,
                 stepOrder: 2,
                 agent: auditorAgent,
@@ -232,23 +250,22 @@ public sealed class InsuranceDocumentWorkflow(
                 dataLeftNetwork: false,
                 cancellationToken);
 
-            var auditOutput = AgentJsonParser.TryParse<ComplianceAuditAgentOutput>(auditRaw);
-            if (auditOutput is not null)
+            var auditValidation = AgentOutputValidators.ValidateComplianceAudit(auditRaw);
+            auditStep.OutputValid = auditValidation.IsValid;
+            auditStep.ValidationError = GovernanceRules.Truncate(auditValidation.ErrorSummary, 1000);
+
+            if (auditValidation.IsValid && auditValidation.Value is { } auditOutput)
             {
-                document.ComplianceStatus = Enum.TryParse<ComplianceStatus>(auditOutput.ComplianceStatus, true, out var status)
-                    ? status
-                    : ComplianceStatus.NeedsReview;
-                document.RiskLevel = Enum.TryParse<RiskLevel>(auditOutput.RiskLevel, true, out var risk)
-                    ? risk
-                    : RiskLevel.Medium;
-                var modelFindings = auditOutput.Findings ?? [];
+                document.ComplianceStatus = auditOutput.ComplianceStatus;
+                document.RiskLevel = auditOutput.RiskLevel;
+                var modelFindings = auditOutput.Findings;
                 var isPolicy = document.Category == DocumentCategory.Policy;
                 var disproved = modelFindings.Where(f => facts.Disproves(f, isPolicy)).ToList();
                 var kept = modelFindings.Except(disproved).ToList();
                 if (disproved.Count > 0)
                 {
                     // The verdict is left as it is; only the reasons shown to be wrong are removed.
-                    if (kept.Count == 0 && facts.Problems.Count == 0 && status != ComplianceStatus.Compliant)
+                    if (kept.Count == 0 && facts.Problems.Count == 0 && auditOutput.ComplianceStatus != ComplianceStatus.Compliant)
                     {
                         kept.Add("The AI asked for a review, but its reasons did not match the document.");
                     }
@@ -265,6 +282,19 @@ public sealed class InsuranceDocumentWorkflow(
                     document.Summary = auditOutput.AuditSummary;
                 }
             }
+            else
+            {
+                document.ComplianceStatus = ComplianceStatus.NeedsReview;
+                if (document.RiskLevel < RiskLevel.Medium)
+                {
+                    document.RiskLevel = RiskLevel.Medium;
+                }
+                flags.Add($"The local compliance AI returned an invalid response ({auditValidation.ErrorSummary}). Check this document manually.");
+                AddAuditLog(document.Id, "ModelOutputInvalid", "Warning",
+                    $"LocalComplianceAuditorAgent returned an invalid response for '{document.FileName}': {auditValidation.ErrorSummary}",
+                    dataLeftNetwork: false,
+                    new { agent = auditStep.AgentName, errors = auditValidation.Errors });
+            }
 
             // Agent 3 (Optional): Frontier Escalation Agent (Strictly Governed by DataEgressPolicy)
             // A recommendation alone never sends data; the uploader has to ask for it.
@@ -272,7 +302,7 @@ public sealed class InsuranceDocumentWorkflow(
             {
                 // The verdict as it will be stored, so that the cloud is not told a flagged document is fine.
                 var verdict = "complianceStatus=unknown, riskLevel=unknown";
-                if (auditOutput is not null)
+                if (auditValidation.IsValid)
                 {
                     var (finalStatus, finalRisk) = FinalVerdict(document, flags, suspicious, facts.AmountExceedsLimit);
                     verdict = $"complianceStatus={finalStatus}, riskLevel={finalRisk}";
@@ -285,11 +315,6 @@ public sealed class InsuranceDocumentWorkflow(
                     verdict,
                     auditRaw,
                     cancellationToken);
-            }
-
-            if (auditOutput is null)
-            {
-                flags.Add("The AI response could not be read. Check this document manually.");
             }
 
             // Applied last so that no model answer can override them.
@@ -414,23 +439,37 @@ public sealed class InsuranceDocumentWorkflow(
             return;
         }
 
-        document.FrontierEscalationExecuted = frontierStep.Succeeded;
+        var frontierValidation = AgentOutputValidators.ValidateFrontierEscalation(frontierRaw);
+        frontierStep.OutputValid = frontierValidation.IsValid;
+        frontierStep.ValidationError = GovernanceRules.Truncate(frontierValidation.ErrorSummary, 1000);
 
-        var parsed = AgentJsonParser.TryParse<FrontierEscalationOutput>(frontierRaw);
-        document.FrontierAnalysisSummary = parsed is not null
-            ? $"{parsed.DeepAssessment} | Action: {parsed.RecommendedAction}"
-            : frontierRaw;
-
-        if (parsed?.AdjustedRiskLevel is not null &&
-            Enum.TryParse<RiskLevel>(parsed.AdjustedRiskLevel, true, out var adjustedRisk))
+        if (frontierValidation.IsValid && frontierValidation.Value is { } parsed)
         {
-            document.RiskLevel = adjustedRisk;
-        }
+            document.FrontierEscalationExecuted = true;
+            document.FrontierAnalysisSummary = $"{parsed.DeepAssessment} | Action: {parsed.RecommendedAction}";
 
-        AddAuditLog(document.Id, "FrontierEscalationExecuted", "Warning",
-            $"Escalated '{document.FileName}' to Frontier model '{settings.FrontierModel}' under policy '{appliedPolicy}'.",
-            dataLeftNetwork: true,
-            new { model = settings.FrontierModel, policy = appliedPolicy.ToString(), piiRedacted = appliedPolicy == DataEgressPolicy.RedactedFrontier });
+            if (parsed.AdjustedRiskLevel is RiskLevel adjustedRisk)
+            {
+                document.RiskLevel = adjustedRisk;
+            }
+
+            AddAuditLog(document.Id, "FrontierEscalationExecuted", "Warning",
+                $"Escalated '{document.FileName}' to Frontier model '{settings.FrontierModel}' under policy '{appliedPolicy}'.",
+                dataLeftNetwork: true,
+                new { model = settings.FrontierModel, policy = appliedPolicy.ToString(), piiRedacted = appliedPolicy == DataEgressPolicy.RedactedFrontier });
+        }
+        else
+        {
+            // Technical call returned a reply, but its content failed validation: do not modify local risk.
+            document.FrontierEscalationExecuted = false;
+            document.FrontierAnalysisSummary =
+                $"Frontier model returned an invalid response ({frontierValidation.ErrorSummary}). Local assessment was preserved.";
+
+            AddAuditLog(document.Id, "FrontierOutputInvalid", "Warning",
+                $"FrontierSpecialistAgent returned an invalid response for '{document.FileName}'; local risk '{document.RiskLevel}' was preserved.",
+                dataLeftNetwork: true,
+                new { model = settings.FrontierModel, errors = frontierValidation.Errors });
+        }
     }
 
     /// <summary>Today's date in Turkey; UTC when the host has no time-zone data.</summary>
@@ -526,6 +565,7 @@ public sealed class InsuranceDocumentWorkflow(
             sw.Stop();
             step.DurationMs = sw.ElapsedMilliseconds;
             step.Succeeded = false;
+            step.OutputValid = false;
             step.ErrorMessage = ex.Message;
             step.OutputJson = JsonSerializer.Serialize(new { error = ex.Message });
             throw;

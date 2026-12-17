@@ -28,6 +28,7 @@ import type {
 import { DocumentDetailDialog } from './components/DocumentDetailDialog';
 import { LoginScreen } from './components/LoginScreen';
 import { AccountSection } from './components/AccountSection';
+import { EMPTY_FILTERS, reviewDecisionLabel, statusOrVerdictLabel } from './documentFilters';
 import { createLatestOnly } from './latestOnly';
 
 type Tab = 'documents' | 'logs' | 'settings';
@@ -41,7 +42,6 @@ function normalizePolicy(val: number | DataEgressPolicy): DataEgressPolicy {
   return val;
 }
 
-const EMPTY_FILTERS: DocumentFilters = { query: '', category: '', compliance: '', review: '' };
 const PAGE_SIZE = 50;
 
 function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () => void }) {
@@ -67,6 +67,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const [selectedDoc, setSelectedDoc] = useState<DocumentDetail | null>(null);
 
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const uploadIdempotencyKey = useRef<string | null>(null);
   const [uploadPolicy, setUploadPolicy] = useState<DataEgressPolicy>('LocalOnly');
   const [requestFrontier, setRequestFrontier] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -207,6 +208,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   // The file box is remounted empty after a tab switch, so forget the old choice too.
   useEffect(() => {
     setUploadFile(null);
+    uploadIdempotencyKey.current = null;
   }, [activeTab]);
 
   useEffect(() => {
@@ -238,9 +240,12 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     setError(null);
     setNotice(null);
     const askCloud = requestFrontier && !cloudUnavailableReason;
+    const key = uploadIdempotencyKey.current ?? crypto.randomUUID();
+    uploadIdempotencyKey.current = key;
     try {
-      const result = await api.uploadDocument(uploadFile, uploadPolicy, askCloud);
+      const result = await api.uploadDocument(uploadFile, uploadPolicy, askCloud, key);
       setUploadFile(null);
+      uploadIdempotencyKey.current = null;
       if (fileInput.current) fileInput.current.value = '';
       await loadAll();
       if (askCloud && result.status !== 'Failed' && !result.frontierEscalationExecuted) {
@@ -304,9 +309,9 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (id: string, reason?: string) => {
     try {
-      await api.deleteDocument(id);
+      await api.deleteDocument(id, reason);
       setSelectedDoc(null);
       await loadAll();
     } catch (err) {
@@ -477,7 +482,10 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     ref={fileInput}
                     type="file"
                     accept=".pdf,application/pdf"
-                    onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
+                    onChange={(e) => {
+                      setUploadFile(e.target.files?.[0] ?? null);
+                      uploadIdempotencyKey.current = e.target.files?.[0] ? crypto.randomUUID() : null;
+                    }}
                     className="mt-2 block w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 file:mr-3 file:rounded-md file:border-0 file:bg-emerald-600 file:px-3 file:py-1 file:text-xs file:font-semibold file:text-white hover:file:bg-emerald-500"
                   />
                 </div>
@@ -593,6 +601,23 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   </select>
                 </div>
                 <div>
+                  <label htmlFor="filter-status" className="block text-xs font-semibold text-slate-300">
+                    Status
+                  </label>
+                  <select
+                    id="filter-status"
+                    value={filters.status}
+                    onChange={(e) => setFilters({ ...filters, status: e.target.value })}
+                    className="mt-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                  >
+                    <option value="">All</option>
+                    <option value="Completed">Completed</option>
+                    <option value="Failed">Failed</option>
+                    <option value="Processing">Processing</option>
+                    <option value="Queued">Queued</option>
+                  </select>
+                </div>
+                <div>
                   <label htmlFor="filter-review" className="block text-xs font-semibold text-slate-300">
                     Your decision
                   </label>
@@ -603,7 +628,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     className="mt-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
                   >
                     <option value="">All</option>
-                    <option value="Pending">Awaiting review</option>
+                    <option value="AwaitingReview">Awaiting review</option>
                     <option value="Approved">Approved</option>
                     <option value="Rejected">Rejected</option>
                   </select>
@@ -684,16 +709,18 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                               className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
                                 doc.status === 'Failed'
                                   ? 'bg-rose-500/15 text-rose-300'
-                                  : doc.complianceStatus === 'Compliant'
-                                  ? 'bg-emerald-500/15 text-emerald-300'
-                                  : doc.complianceStatus === 'NonCompliant'
-                                    ? 'bg-rose-500/15 text-rose-300'
-                                    : 'bg-amber-500/15 text-amber-300'
+                                  : doc.status !== 'Completed'
+                                    ? 'bg-slate-700/60 text-slate-300'
+                                    : doc.complianceStatus === 'Compliant'
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : doc.complianceStatus === 'NonCompliant'
+                                        ? 'bg-rose-500/15 text-rose-300'
+                                        : 'bg-amber-500/15 text-amber-300'
                               }`}
                             >
-                              {doc.status === 'Failed' ? 'Processing failed' : `${doc.complianceStatus} · ${doc.riskLevel}`}
+                              {statusOrVerdictLabel(doc)}
                             </span>
-                            {doc.status === 'Completed' && (
+                            {reviewDecisionLabel(doc) && (
                               <div
                                 className={`mt-1 text-xs ${
                                   doc.reviewDecision === 'Approved'
@@ -703,7 +730,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                                       : 'text-slate-500'
                                 }`}
                               >
-                                {doc.reviewDecision === 'Pending' ? 'Awaiting review' : doc.reviewDecision}
+                                {reviewDecisionLabel(doc)}
                               </div>
                             )}
                           </td>

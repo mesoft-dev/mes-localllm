@@ -12,6 +12,7 @@ export interface DocumentFilters {
   query: string;
   category: string;
   compliance: string;
+  status: string;
   review: string;
 }
 
@@ -61,6 +62,8 @@ export interface AgentStepLog {
   dataLeftNetwork: boolean;
   durationMs: number;
   succeeded: boolean;
+  outputValid?: boolean;
+  validationError?: string | null;
   errorMessage: string | null;
   outputJson: string;
   executedAtUtc: string;
@@ -101,6 +104,10 @@ export interface DocumentDetail {
   hasOriginalFile: boolean;
   /** Why approving needs a note, by the API's own rule; null when it does not. */
   approvalNoteReason: string | null;
+  isDuplicate?: boolean;
+  duplicateOfId?: string | null;
+  duplicateOfFileName?: string | null;
+  duplicateOfUploadedAtUtc?: string | null;
 }
 
 export interface AuditLogItem {

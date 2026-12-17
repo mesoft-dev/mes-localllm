@@ -20,7 +20,10 @@ public static class DependencyInjection
         services.AddSingleton<IPdfTextExtractor, PdfPigTextExtractor>();
         services.AddSingleton<IPiiRedactor, TurkishPiiRedactor>();
         services.AddSingleton<IOcrService, TesseractOcrService>();
+        services.AddSingleton<UploadLockPool>();
         services.AddScoped<ISettingsService, SettingsService>();
+        services.AddScoped<IDocumentDeletionService, DocumentDeletionService>();
+        services.AddScoped<IDocumentUploadRegistrationService, DocumentUploadRegistrationService>();
 
         return services;
     }

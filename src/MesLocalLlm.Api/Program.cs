@@ -358,14 +358,14 @@ api.MapGet("/dashboard", async (AppDbContext db, CancellationToken ct) =>
 {
     var docs = await db.Documents
         .AsNoTracking()
-        .Select(d => new { d.DataLeftNetwork, d.ComplianceStatus, d.Category, d.Status, d.ReviewDecision })
+        .Select(d => new { d.DataLeftNetwork, d.ComplianceStatus, d.Category })
         .ToListAsync(ct);
     var total = docs.Count;
     var localOnly = docs.Count(d => !d.DataLeftNetwork);
     var frontierEscalated = docs.Count(d => d.DataLeftNetwork);
     var compliant = docs.Count(d => d.ComplianceStatus == ComplianceStatus.Compliant);
     var flagged = docs.Count(d => d.ComplianceStatus is ComplianceStatus.NeedsReview or ComplianceStatus.NonCompliant);
-    var pendingReview = docs.Count(d => d.Status == ProcessingStatus.Completed && d.ReviewDecision == ReviewDecision.Pending);
+    var pendingReview = await db.Documents.AsNoTracking().WhereAwaitingReview().CountAsync(ct);
     var zeroEgressPct = total == 0 ? 100.0 : Math.Round((double)localOnly / total * 100.0, 1);
 
     var breakdown = docs
@@ -388,7 +388,9 @@ api.MapGet("/documents", async (
     string? query,
     string? category,
     string? compliance,
+    string? status,
     string? review,
+    bool? awaitingReview,
     int take = 50,
     int skip = 0,
     CancellationToken ct = default) =>
@@ -427,6 +429,25 @@ api.MapGet("/documents", async (
         docs = docs.Where(d => d.ComplianceStatus == parsed);
     }
 
+    if (!string.IsNullOrWhiteSpace(status))
+    {
+        if (!Enum.TryParse<ProcessingStatus>(status, true, out var parsed) || !Enum.IsDefined(parsed))
+        {
+            return Results.BadRequest(new { error = "Unknown processing status." });
+        }
+
+        docs = docs.Where(d => d.Status == parsed);
+    }
+
+    if (awaitingReview is true)
+    {
+        docs = docs.WhereAwaitingReview();
+    }
+    else if (awaitingReview is false)
+    {
+        docs = docs.WhereNotAwaitingReview();
+    }
+
     if (!string.IsNullOrWhiteSpace(review))
     {
         if (!Enum.TryParse<ReviewDecision>(review, true, out var parsed) || !Enum.IsDefined(parsed))
@@ -440,6 +461,7 @@ api.MapGet("/documents", async (
     var total = await docs.CountAsync(ct);
     var items = await docs
         .OrderByDescending(d => d.UploadedAtUtc)
+        .ThenByDescending(d => d.Id)
         .Skip(Math.Max(skip, 0))
         .Take(Math.Clamp(take, 1, 200))
         .Select(d => new DocumentListItemDto(
@@ -459,7 +481,7 @@ api.MapGet("/documents", async (
             d.FrontierEscalationExecuted,
             d.UploadedAtUtc,
             d.ProcessedAtUtc,
-            db.Documents.Any(o => o.Sha256Hash == d.Sha256Hash && o.UploadedAtUtc < d.UploadedAtUtc && o.Status != ProcessingStatus.Failed),
+            d.DuplicateOfId != null,
             d.ReviewDecision.ToString()))
         .ToListAsync(ct);
 
@@ -520,7 +542,9 @@ api.MapGet("/documents/{id:guid}", async (Guid id, AppDbContext db, Cancellation
             s.Succeeded,
             s.ErrorMessage,
             s.OutputJson,
-            s.ExecutedAtUtc)).ToList(),
+            s.ExecutedAtUtc,
+            s.OutputValid,
+            s.ValidationError)).ToList(),
         doc.ReviewDecision.ToString(),
         doc.ReviewedBy,
         doc.ReviewedAtUtc,
@@ -528,7 +552,11 @@ api.MapGet("/documents/{id:guid}", async (Guid id, AppDbContext db, Cancellation
         doc.OcrPages,
         doc.UnreadPages,
         hasFile,
-        DocumentChecks.WhyApprovalNeedsNote(doc.RiskLevel, doc.ComplianceStatus, doc.UnreadPages, doc.ExtractedText));
+        DocumentChecks.WhyApprovalNeedsNote(doc.RiskLevel, doc.ComplianceStatus, doc.UnreadPages, doc.ExtractedText),
+        doc.DuplicateOfId is not null,
+        doc.DuplicateOfId,
+        doc.DuplicateOfFileName,
+        doc.DuplicateOfUploadedAtUtc);
 
     return Results.Ok(dto);
 });
@@ -603,37 +631,34 @@ api.MapPost("/documents/{id:guid}/review", async (Guid id, ReviewRequest req, Ht
     return Results.Ok(new { decision = decision.ToString(), reviewedBy = doc.ReviewedBy, reviewedAtUtc = doc.ReviewedAtUtc, reviewNote = doc.ReviewNote });
 });
 
-api.MapDelete("/documents/{id:guid}", async (Guid id, HttpContext http, AppDbContext db, CancellationToken ct) =>
+api.MapDelete("/documents/{id:guid}", async (
+    Guid id,
+    string? reason,
+    HttpContext http,
+    IDocumentDeletionService deletionService,
+    CancellationToken ct) =>
 {
-    var doc = await db.Documents.AsNoTracking()
-        .Where(d => d.Id == id)
-        .Select(d => new { d.FileName, d.Sha256Hash, d.Status })
-        .FirstOrDefaultAsync(ct);
-    if (doc is null)
-    {
-        return Results.NotFound();
-    }
-
-    if (doc.Status is ProcessingStatus.Queued or ProcessingStatus.Processing)
-    {
-        return Results.Conflict(new { error = "The document is still being processed. Try again in a moment." });
-    }
-
-    // The steps and the stored PDF go with it. The audit log stays, and records who deleted what.
-    await db.Documents.Where(d => d.Id == id).ExecuteDeleteAsync(ct);
     var actor = http.User.Identity!.Name!;
-    AddAudit(db, http, "DocumentDeleted", "Warning", $"'{actor}' deleted '{doc.FileName}'.",
-        actor, id, new { doc.FileName, doc.Sha256Hash });
-    await db.SaveChangesAsync(ct);
+    var outcome = await deletionService.DeleteAsync(
+        id,
+        actor,
+        reason,
+        http.Connection.RemoteIpAddress?.ToString(),
+        ct);
 
-    return Results.Ok(new { deleted = true });
+    return outcome switch
+    {
+        DocumentDeleteOutcome.NotFound => Results.NotFound(),
+        DocumentDeleteOutcome.InProgress => Results.Conflict(new { error = "The document is still being processed. Try again in a moment." }),
+        _ => Results.Ok(new { deleted = true })
+    };
 });
 
 api.MapPost("/documents/upload", async (
     HttpRequest request,
     IPdfTextExtractor pdfExtractor,
     IOcrService ocr,
-    AppDbContext db,
+    IDocumentUploadRegistrationService registrationService,
     IInsuranceAgentWorkflow workflow,
     CancellationToken ct) =>
 {
@@ -726,26 +751,52 @@ api.MapPost("/documents/upload", async (
         }
     }
 
-    var doc = new InsuranceDocument
+    var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(idempotencyKey))
     {
-        FileName = GovernanceRules.TruncateFileName(Path.GetFileName(file.FileName), 260),
-        ContentType = GovernanceRules.Truncate(file.ContentType, 120) ?? "application/pdf",
-        FileSizeBytes = file.Length,
-        Sha256Hash = sha256,
-        ExtractedText = text,
-        PageCount = extracted.PageCount,
-        OcrPages = ocrPages,
-        UnreadPages = blankPages.Count - ocrPages,
-        Status = ProcessingStatus.Queued,
-        UploadedAtUtc = DateTimeOffset.UtcNow
-    };
+        idempotencyKey = form["idempotencyKey"].FirstOrDefault();
+    }
+    if (idempotencyKey is not null && idempotencyKey.Trim().Length > 128)
+    {
+        return Results.BadRequest(new { error = "Idempotency-Key is limited to 128 characters." });
+    }
 
-    db.Documents.Add(doc);
-    db.DocumentFiles.Add(new DocumentFile { DocumentId = doc.Id, Content = bytes });
-    await db.SaveChangesAsync(ct);
+    var registration = await registrationService.RegisterAsync(
+        new DocumentUploadRegistrationRequest(
+            FileName: Path.GetFileName(file.FileName),
+            ContentType: file.ContentType ?? "application/pdf",
+            FileSizeBytes: file.Length,
+            Sha256Hash: sha256,
+            ExtractedText: text,
+            PageCount: extracted.PageCount,
+            OcrPages: ocrPages,
+            UnreadPages: blankPages.Count - ocrPages,
+            PdfBytes: bytes,
+            IdempotencyKey: idempotencyKey),
+        ct);
+
+    if (registration.IsIdempotentReplay)
+    {
+        var existing = registration.Document;
+        return Results.Ok(new
+        {
+            existing.Id,
+            existing.FileName,
+            status = existing.Status.ToString(),
+            summary = existing.Summary,
+            category = existing.Category.ToString(),
+            complianceStatus = existing.ComplianceStatus.ToString(),
+            riskLevel = existing.RiskLevel.ToString(),
+            existing.DataLeftNetwork,
+            existing.FrontierEscalationExecuted,
+            isDuplicate = existing.DuplicateOfId is not null,
+            duplicateOfId = existing.DuplicateOfId,
+            idempotentReplay = true
+        });
+    }
 
     // Once stored, finish the job even if the browser tab closes, so nothing stays in "Processing".
-    var processed = await workflow.ProcessDocumentAsync(doc, requestFrontier, overridePolicy, CancellationToken.None);
+    var processed = await workflow.ProcessDocumentAsync(registration.Document, requestFrontier, overridePolicy, CancellationToken.None);
     return Results.Created($"/api/documents/{processed.Id}", new
     {
         processed.Id,
@@ -756,7 +807,10 @@ api.MapPost("/documents/upload", async (
         complianceStatus = processed.ComplianceStatus.ToString(),
         riskLevel = processed.RiskLevel.ToString(),
         processed.DataLeftNetwork,
-        processed.FrontierEscalationExecuted
+        processed.FrontierEscalationExecuted,
+        isDuplicate = processed.DuplicateOfId is not null,
+        duplicateOfId = processed.DuplicateOfId,
+        idempotentReplay = false
     });
 }).DisableAntiforgery();
 

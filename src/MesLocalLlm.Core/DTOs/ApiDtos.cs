@@ -68,9 +68,15 @@ public sealed record DocumentDetailDto(
     int UnreadPages,
     bool HasOriginalFile,
     // Why approving needs a note (the API's own rule), or null when it does not.
-    string? ApprovalNoteReason);
+    string? ApprovalNoteReason,
+    bool IsDuplicate = false,
+    Guid? DuplicateOfId = null,
+    string? DuplicateOfFileName = null,
+    DateTimeOffset? DuplicateOfUploadedAtUtc = null);
 
 public sealed record ReviewRequest(string Decision, string? Note);
+
+public sealed record DeleteDocumentRequest(string? Reason);
 
 public sealed record AgentStepLogDto(
     Guid Id,
@@ -83,7 +89,9 @@ public sealed record AgentStepLogDto(
     bool Succeeded,
     string? ErrorMessage,
     string OutputJson,
-    DateTimeOffset ExecutedAtUtc);
+    DateTimeOffset ExecutedAtUtc,
+    bool OutputValid = true,
+    string? ValidationError = null);
 
 public sealed record AuditLogDto(
     Guid Id,

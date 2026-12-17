@@ -5,7 +5,13 @@ using OpenAI;
 
 namespace MesLocalLlm.Agents.Clients;
 
-public sealed class LlmChatClientFactory
+public interface ILlmChatClientFactory
+{
+    IChatClient CreateLocalClient(SystemSettings settings);
+    IChatClient CreateFrontierClient(SystemSettings settings);
+}
+
+public sealed class LlmChatClientFactory : ILlmChatClientFactory
 {
     /// <summary>
     /// Creates an IChatClient targeting the on-premise Local LLM (Ollama / vLLM OpenAI-compatible endpoint).

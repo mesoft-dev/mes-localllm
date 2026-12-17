@@ -43,6 +43,12 @@ public sealed class InsuranceDocument
     public DateTimeOffset? ReviewedAtUtc { get; set; }
     public string? ReviewNote { get; set; }
 
+    // Persisted duplicate lineage & upload idempotency (preserved even if the original is later deleted).
+    public Guid? DuplicateOfId { get; set; }
+    public string? DuplicateOfFileName { get; set; }
+    public DateTimeOffset? DuplicateOfUploadedAtUtc { get; set; }
+    public string? IdempotencyKey { get; set; }
+
     public DateTimeOffset UploadedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? ProcessedAtUtc { get; set; }
 
@@ -80,7 +86,11 @@ public sealed class AgentStepLog
     public string ModelName { get; set; } = string.Empty;
     public bool DataLeftNetwork { get; set; }
     public long DurationMs { get; set; }
+    /// <summary>Whether the technical LLM call completed and returned a reply.</summary>
     public bool Succeeded { get; set; } = true;
+    /// <summary>Whether the model reply passed schema & domain validation.</summary>
+    public bool OutputValid { get; set; } = true;
+    public string? ValidationError { get; set; }
     public string? ErrorMessage { get; set; }
     public string InputPreview { get; set; } = string.Empty;
     public string OutputJson { get; set; } = string.Empty;
