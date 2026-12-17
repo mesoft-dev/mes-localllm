@@ -64,3 +64,19 @@ public enum ModelExecutionTarget
     LocalLlm = 0,
     FrontierLlm = 1
 }
+
+/// <summary>Personal account role for separation of duties (G1).</summary>
+public enum UserRole
+{
+    Specialist = 0,
+    Admin = 1,
+    Auditor = 2
+}
+
+public enum JobStatus
+{
+    Queued = 0,
+    Claimed = 1,
+    Completed = 2,
+    Failed = 3
+}

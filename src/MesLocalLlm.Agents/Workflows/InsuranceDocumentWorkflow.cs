@@ -156,14 +156,11 @@ public sealed class InsuranceDocumentWorkflow(
                 flags.Add("The document contains text that reads like instructions to the AI. Verify it manually.");
             }
 
-            var modelText = document.ExtractedText;
-            if (DocumentChecks.IsTooLongForModel(modelText))
-            {
-                modelText = modelText[..DocumentChecks.MaxModelCharacters];
-                flags.Add($"The document is too long for the local model: only the first {DocumentChecks.MaxModelCharacters} of {document.ExtractedText.Length} characters were checked.");
-            }
+            // T2: Split long documents (> 8,000 chars) into page-aligned groups instead of truncating.
+            var chunks = DocumentChunker.SplitByPages(document.ExtractedText, DocumentChecks.MaxModelCharacters);
+            var modelText = chunks[0].Text;
 
-            // Read by code from the whole text, including any part the model will not see.
+            // Read by code from the whole text, including every page group.
             var facts = DocumentFacts.Read(document.ExtractedText, TodayInTurkey());
             flags.AddRange(facts.Problems);
 
@@ -225,61 +222,115 @@ public sealed class InsuranceDocumentWorkflow(
             document.TotalAmountTry = facts.AmountTry ?? document.TotalAmountTry;
 
             // Agent 2: Local Compliance & Audit Agent (100% Local, Zero Data Egress)
+            // For multi-chunk documents (> 8,000 chars), evaluate every page group and merge findings by source pages (T2).
             var auditorAgent = new ChatClientAgent(
                 localChatClient,
                 instructions: ComplianceAuditorInstructions,
                 name: "LocalComplianceAuditorAgent");
 
-            var auditPrompt = $"""
-                Prior Classification JSON:
-                {classRaw}
+            var isMultiChunk = chunks.Count > 1;
+            var mergedFindings = new List<string>();
+            var anyAuditValid = false;
+            var allAuditsValid = true;
+            var auditRaw = string.Empty;
+            var strictestStatus = ComplianceStatus.Compliant;
+            var strictestRisk = RiskLevel.Low;
+            var frontierRecommended = false;
+            string? firstAuditSummary = null;
+            var stepCounter = 1;
 
-                Document Text:
-                <{tag}>
-                {modelText}
-                </{tag}>
-                """;
-
-            var (auditStep, auditRaw) = await ExecuteAgentStepAsync(
-                document,
-                stepOrder: 2,
-                agent: auditorAgent,
-                prompt: auditPrompt,
-                target: ModelExecutionTarget.LocalLlm,
-                modelName: settings.LocalLlmModel,
-                dataLeftNetwork: false,
-                cancellationToken);
-
-            var auditValidation = AgentOutputValidators.ValidateComplianceAudit(auditRaw);
-            auditStep.OutputValid = auditValidation.IsValid;
-            auditStep.ValidationError = GovernanceRules.Truncate(auditValidation.ErrorSummary, 1000);
-
-            if (auditValidation.IsValid && auditValidation.Value is { } auditOutput)
+            foreach (var chunk in chunks)
             {
-                document.ComplianceStatus = auditOutput.ComplianceStatus;
-                document.RiskLevel = auditOutput.RiskLevel;
-                var modelFindings = auditOutput.Findings;
-                var isPolicy = document.Category == DocumentCategory.Policy;
-                var disproved = modelFindings.Where(f => facts.Disproves(f, isPolicy)).ToList();
-                var kept = modelFindings.Except(disproved).ToList();
-                if (disproved.Count > 0)
+                stepCounter++;
+                var pageRangeLabel = chunk.StartPage == chunk.EndPage
+                    ? $"Page {chunk.StartPage}"
+                    : $"Pages {chunk.StartPage}-{chunk.EndPage}";
+
+                var auditPrompt = $"""
+                    Prior Classification JSON:
+                    {classRaw}
+
+                    {(isMultiChunk ? $"Section: {pageRangeLabel} (Chunk {chunk.ChunkIndex} of {chunks.Count})\n" : string.Empty)}Document Text:
+                    <{tag}>
+                    {chunk.Text}
+                    </{tag}>
+                    """;
+
+                var (auditStep, chunkRaw) = await ExecuteAgentStepAsync(
+                    document,
+                    stepOrder: stepCounter,
+                    agent: auditorAgent,
+                    prompt: auditPrompt,
+                    target: ModelExecutionTarget.LocalLlm,
+                    modelName: settings.LocalLlmModel,
+                    dataLeftNetwork: false,
+                    cancellationToken);
+
+                auditRaw = chunkRaw;
+                var auditValidation = AgentOutputValidators.ValidateComplianceAudit(chunkRaw);
+                auditStep.OutputValid = auditValidation.IsValid;
+                auditStep.ValidationError = GovernanceRules.Truncate(auditValidation.ErrorSummary, 1000);
+
+                if (auditValidation.IsValid && auditValidation.Value is { } auditOutput)
                 {
-                    // The verdict is left as it is; only the reasons shown to be wrong are removed.
-                    if (kept.Count == 0 && facts.Problems.Count == 0 && auditOutput.ComplianceStatus != ComplianceStatus.Compliant)
+                    anyAuditValid = true;
+                    strictestStatus = StricterCompliance(strictestStatus, auditOutput.ComplianceStatus);
+                    if (auditOutput.RiskLevel > strictestRisk)
                     {
-                        kept.Add("The AI asked for a review, but its reasons did not match the document.");
+                        strictestRisk = auditOutput.RiskLevel;
+                    }
+                    frontierRecommended |= auditOutput.RequiresFrontierEscalation;
+                    firstAuditSummary ??= auditOutput.AuditSummary;
+
+                    var modelFindings = auditOutput.Findings;
+                    var isPolicy = document.Category == DocumentCategory.Policy;
+                    var disproved = modelFindings.Where(f => facts.Disproves(f, isPolicy)).ToList();
+                    var kept = modelFindings.Except(disproved).ToList();
+                    if (disproved.Count > 0)
+                    {
+                        if (kept.Count == 0 && facts.Problems.Count == 0 && auditOutput.ComplianceStatus != ComplianceStatus.Compliant)
+                        {
+                            kept.Add("The AI asked for a review, but its reasons did not match the document.");
+                        }
+
+                        AddAuditLog(document.Id, "ModelFindingsRejected", "Info",
+                            $"Removed {disproved.Count} AI finding(s) that the text of '{document.FileName}' disproves.",
+                            dataLeftNetwork: false, new { disproved });
                     }
 
-                    AddAuditLog(document.Id, "ModelFindingsRejected", "Info",
-                        $"Removed {disproved.Count} AI finding(s) that the text of '{document.FileName}' disproves.",
-                        dataLeftNetwork: false, new { disproved });
+                    foreach (var finding in kept)
+                    {
+                        var tagged = isMultiChunk ? $"[{pageRangeLabel}] {finding}" : finding;
+                        if (!mergedFindings.Contains(tagged, StringComparer.OrdinalIgnoreCase))
+                        {
+                            mergedFindings.Add(tagged);
+                        }
+                    }
                 }
+                else
+                {
+                    allAuditsValid = false;
+                    flags.Add(isMultiChunk
+                        ? $"[{pageRangeLabel}] The local compliance AI returned an invalid response ({auditValidation.ErrorSummary}). Check this document manually."
+                        : $"The local compliance AI returned an invalid response ({auditValidation.ErrorSummary}). Check this document manually.");
+                    AddAuditLog(document.Id, "ModelOutputInvalid", "Warning",
+                        $"LocalComplianceAuditorAgent returned an invalid response for '{document.FileName}' ({pageRangeLabel}): {auditValidation.ErrorSummary}",
+                        dataLeftNetwork: false,
+                        new { agent = auditStep.AgentName, pageRange = pageRangeLabel, errors = auditValidation.Errors });
+                }
+            }
 
-                document.FindingsJson = JsonSerializer.Serialize(kept);
-                document.FrontierEscalationRecommended = auditOutput.RequiresFrontierEscalation;
+            if (anyAuditValid)
+            {
+                document.ComplianceStatus = allAuditsValid ? strictestStatus : StricterCompliance(strictestStatus, ComplianceStatus.NeedsReview);
+                document.RiskLevel = allAuditsValid
+                    ? strictestRisk
+                    : (strictestRisk < RiskLevel.Medium ? RiskLevel.Medium : strictestRisk);
+                document.FindingsJson = JsonSerializer.Serialize(mergedFindings);
+                document.FrontierEscalationRecommended = frontierRecommended;
                 if (string.IsNullOrWhiteSpace(document.Summary))
                 {
-                    document.Summary = auditOutput.AuditSummary;
+                    document.Summary = firstAuditSummary;
                 }
             }
             else
@@ -289,11 +340,6 @@ public sealed class InsuranceDocumentWorkflow(
                 {
                     document.RiskLevel = RiskLevel.Medium;
                 }
-                flags.Add($"The local compliance AI returned an invalid response ({auditValidation.ErrorSummary}). Check this document manually.");
-                AddAuditLog(document.Id, "ModelOutputInvalid", "Warning",
-                    $"LocalComplianceAuditorAgent returned an invalid response for '{document.FileName}': {auditValidation.ErrorSummary}",
-                    dataLeftNetwork: false,
-                    new { agent = auditStep.AgentName, errors = auditValidation.Errors });
             }
 
             // Agent 3 (Optional): Frontier Escalation Agent (Strictly Governed by DataEgressPolicy)
@@ -302,7 +348,7 @@ public sealed class InsuranceDocumentWorkflow(
             {
                 // The verdict as it will be stored, so that the cloud is not told a flagged document is fine.
                 var verdict = "complianceStatus=unknown, riskLevel=unknown";
-                if (auditValidation.IsValid)
+                if (anyAuditValid)
                 {
                     var (finalStatus, finalRisk) = FinalVerdict(document, flags, suspicious, facts.AmountExceedsLimit);
                     verdict = $"complianceStatus={finalStatus}, riskLevel={finalRisk}";
@@ -314,6 +360,7 @@ public sealed class InsuranceDocumentWorkflow(
                     appliedPolicy,
                     verdict,
                     auditRaw,
+                    stepOrder: stepCounter + 1,
                     cancellationToken);
             }
 
@@ -366,6 +413,7 @@ public sealed class InsuranceDocumentWorkflow(
         DataEgressPolicy appliedPolicy,
         string localVerdict,
         string localAuditRaw,
+        int stepOrder,
         CancellationToken cancellationToken)
     {
         if (appliedPolicy == DataEgressPolicy.LocalOnly)
@@ -419,7 +467,7 @@ public sealed class InsuranceDocumentWorkflow(
 
             (frontierStep, frontierRaw) = await ExecuteAgentStepAsync(
                 document,
-                stepOrder: 3,
+                stepOrder: stepOrder,
                 agent: frontierAgent,
                 prompt: frontierPrompt,
                 target: ModelExecutionTarget.FrontierLlm,
@@ -484,6 +532,18 @@ public sealed class InsuranceDocumentWorkflow(
             // Turkey has no daylight saving time: UTC+3 all year.
             return DateOnly.FromDateTime(DateTime.UtcNow.AddHours(3));
         }
+    }
+
+    private static ComplianceStatus StricterCompliance(ComplianceStatus a, ComplianceStatus b)
+    {
+        static int Rank(ComplianceStatus s) => s switch
+        {
+            ComplianceStatus.NonCompliant => 3,
+            ComplianceStatus.NeedsReview => 2,
+            ComplianceStatus.Pending => 1,
+            _ => 0
+        };
+        return Rank(b) > Rank(a) ? b : a;
     }
 
     private static string? KeepIfInDocument(string? value, string documentText) =>

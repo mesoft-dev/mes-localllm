@@ -37,11 +37,22 @@ public sealed class InsuranceDocument
     public int OcrPages { get; set; }
     public int UnreadPages { get; set; }
 
-    // The decision of the person who reviewed the document.
+    // The decision of the person who reviewed the document (with four-eyes dual approval for high-risk items).
     public ReviewDecision ReviewDecision { get; set; } = ReviewDecision.Pending;
     public string? ReviewedBy { get; set; }
     public DateTimeOffset? ReviewedAtUtc { get; set; }
     public string? ReviewNote { get; set; }
+    public string? FirstApprovedBy { get; set; }
+    public DateTimeOffset? FirstApprovedAtUtc { get; set; }
+    public string? FirstApprovalNote { get; set; }
+
+    // Team ownership & legal hold (G1 / G3).
+    public string TeamId { get; set; } = "default";
+    public string? UploadedBy { get; set; }
+    public bool LegalHold { get; set; }
+    public string? LegalHoldReason { get; set; }
+    public string? LegalHoldBy { get; set; }
+    public DateTimeOffset? LegalHoldAtUtc { get; set; }
 
     // Persisted duplicate lineage & upload idempotency (preserved even if the original is later deleted).
     public Guid? DuplicateOfId { get; set; }
@@ -70,6 +81,9 @@ public sealed class AppUser
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Username { get; set; } = string.Empty;
     public string PasswordHash { get; set; } = string.Empty;
+    public UserRole Role { get; set; } = UserRole.Specialist;
+    public string TeamId { get; set; } = "default";
+    public bool IsActive { get; set; } = true;
     /// <summary>Kept in every session cookie; changing it signs out every session made before.</summary>
     public string SecurityStamp { get; set; } = NewSecurityStamp();
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;

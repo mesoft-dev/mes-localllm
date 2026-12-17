@@ -6,13 +6,13 @@ using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using MesLocalLlm.Agents;
 using MesLocalLlm.Api.Endpoints;
-
-
+using MesLocalLlm.Api.Workers;
 using MesLocalLlm.Core;
 using MesLocalLlm.Core.DTOs;
 using MesLocalLlm.Core.Entities;
 using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
+using MesLocalLlm.Core.Security;
 using MesLocalLlm.Infrastructure;
 using MesLocalLlm.Infrastructure.Data;
 using MesLocalLlm.Infrastructure.Services;
@@ -28,6 +28,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddInsuranceAgents();
 builder.Services.AddSingleton<LoginThrottle>();
+builder.Services.AddHostedService<DocumentProcessingWorker>();
 
 const string SecurityStampClaim = "mes:security-stamp";
 const string PasswordCheckLimit = "password-check";
@@ -187,10 +188,17 @@ async Task<bool> TryPrepareDatabaseAsync(WebApplication host, DateTimeOffset sta
         await SchemaUpgrade.ApplyAsync(db);
         // Create the settings row now so parallel first requests do not race to insert it.
         await scope.ServiceProvider.GetRequiredService<ISettingsService>().GetSettingsAsync();
-        // Nothing resumes a half-processed document after a restart, so say so. Only documents from
-        // before this start count: the gate above keeps new uploads out until this has run.
+        // Only mark orphaned non-queued documents as failed; documents with a persistent job in T1
+        // will be reclaimed safely by DocumentProcessingWorker once their lease expires.
+        var queuedDocIds = await db.ProcessingJobs
+            .AsNoTracking()
+            .Where(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Claimed)
+            .Select(j => j.DocumentId)
+            .ToListAsync();
         await db.Documents
-            .Where(d => (d.Status == ProcessingStatus.Queued || d.Status == ProcessingStatus.Processing) && d.UploadedAtUtc < startedAt)
+            .Where(d => (d.Status == ProcessingStatus.Queued || d.Status == ProcessingStatus.Processing)
+                        && d.UploadedAtUtc < startedAt
+                        && !queuedDocIds.Contains(d.Id))
             .ExecuteUpdateAsync(set => set
                 .SetProperty(d => d.Status, ProcessingStatus.Failed)
                 .SetProperty(d => d.Summary, "Processing was interrupted. Upload the document again."));
@@ -241,7 +249,14 @@ auth.MapPost("/setup", async (Credentials req, HttpContext http, AppDbContext db
             return Results.Conflict(new { error = "An account already exists. Sign in instead." });
         }
 
-        db.Users.Add(new AppUser { Username = req.Username.Trim(), PasswordHash = PasswordHasher.Hash(req.Password) });
+        db.Users.Add(new AppUser
+        {
+            Username = req.Username.Trim(),
+            PasswordHash = PasswordHasher.Hash(req.Password),
+            Role = UserRole.Admin,
+            TeamId = "default",
+            IsActive = true
+        });
         AddAudit(db, http, "AccountCreated", "Info", $"Created the first account '{req.Username.Trim()}'.", actor: req.Username.Trim());
         await db.SaveChangesAsync(ct);
     }
@@ -385,6 +400,7 @@ api.MapGet("/dashboard", async (AppDbContext db, CancellationToken ct) =>
 });
 
 api.MapGet("/documents", async (
+    HttpContext http,
     AppDbContext db,
     string? query,
     string? category,
@@ -396,7 +412,12 @@ api.MapGet("/documents", async (
     int skip = 0,
     CancellationToken ct = default) =>
 {
+    var actor = GovernanceEndpoints.GetActor(http);
     IQueryable<InsuranceDocument> docs = db.Documents.AsNoTracking();
+    if (actor.Role == UserRole.Specialist)
+    {
+        docs = docs.Where(d => d.TeamId == actor.TeamId);
+    }
 
     if (!string.IsNullOrWhiteSpace(query))
     {
@@ -489,8 +510,9 @@ api.MapGet("/documents", async (
     return Results.Ok(new DocumentListPageDto(items, total));
 });
 
-api.MapGet("/documents/{id:guid}", async (Guid id, AppDbContext db, CancellationToken ct) =>
+api.MapGet("/documents/{id:guid}", async (Guid id, HttpContext http, AppDbContext db, CancellationToken ct) =>
 {
+    var actor = GovernanceEndpoints.GetActor(http);
     var doc = await db.Documents
         .AsNoTracking()
         .Include(d => d.AgentSteps.OrderBy(s => s.StepOrder))
@@ -499,6 +521,11 @@ api.MapGet("/documents/{id:guid}", async (Guid id, AppDbContext db, Cancellation
     if (doc is null)
     {
         return Results.NotFound();
+    }
+
+    if (!AccessControlRules.CanReadResource(actor, doc.TeamId))
+    {
+        return Results.Forbid();
     }
 
     var hasFile = await db.DocumentFiles.AnyAsync(f => f.DocumentId == id, ct);
@@ -617,32 +644,99 @@ api.MapPost("/documents/{id:guid}/review", async (Guid id, ReviewRequest req, Ht
         return Results.BadRequest(new { error = $"Say why the document is approved: {whyNoteNeeded}." });
     }
 
-    var actor = http.User.Identity!.Name!;
+    var actorCtx = GovernanceEndpoints.GetActor(http);
+    if (!AccessControlRules.CanWriteResource(actorCtx, doc.TeamId))
+    {
+        return Results.Forbid();
+    }
+
+    var actor = actorCtx.Username;
     var previous = doc.ReviewDecision;
-    doc.ReviewDecision = decision;
-    doc.ReviewedBy = decision == ReviewDecision.Pending ? null : actor;
-    doc.ReviewedAtUtc = decision == ReviewDecision.Pending ? null : DateTimeOffset.UtcNow;
-    doc.ReviewNote = decision == ReviewDecision.Pending ? null : note;
+    if (decision == ReviewDecision.Approved)
+    {
+        var approval = AccessControlRules.ApplyDocumentApproval(doc, actorCtx, note, DateTimeOffset.UtcNow);
+        if (approval.Error is not null)
+        {
+            return Results.Conflict(new { error = approval.Error });
+        }
+
+        if (approval.AwaitingSecondReviewer)
+        {
+            AddAudit(db, http, "DocumentFirstApproved", "Info",
+                $"'{actor}' recorded first approval on high-risk '{doc.FileName}'. Second reviewer required.",
+                actor, doc.Id, new { firstApprovedBy = doc.FirstApprovedBy, note });
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(new
+            {
+                decision = doc.ReviewDecision.ToString(),
+                awaitingSecondReviewer = true,
+                firstApprovedBy = doc.FirstApprovedBy,
+                firstApprovedAtUtc = doc.FirstApprovedAtUtc
+            });
+        }
+    }
+    else
+    {
+        doc.ReviewDecision = decision;
+        doc.ReviewedBy = decision == ReviewDecision.Pending ? null : actor;
+        doc.ReviewedAtUtc = decision == ReviewDecision.Pending ? null : DateTimeOffset.UtcNow;
+        doc.ReviewNote = decision == ReviewDecision.Pending ? null : note;
+        if (decision == ReviewDecision.Pending)
+        {
+            doc.FirstApprovedBy = null;
+            doc.FirstApprovedAtUtc = null;
+            doc.FirstApprovalNote = null;
+        }
+    }
 
     AddAudit(db, http, "DocumentReviewed", decision == ReviewDecision.Rejected ? "Warning" : "Info",
         $"'{actor}' set '{doc.FileName}' to {decision} (was {previous}).",
-        actor, doc.Id, new { previous = previous.ToString(), decision = decision.ToString(), note });
+        actor, doc.Id, new { previous = previous.ToString(), decision = decision.ToString(), firstApprovedBy = doc.FirstApprovedBy, note });
     await db.SaveChangesAsync(ct);
 
-    return Results.Ok(new { decision = decision.ToString(), reviewedBy = doc.ReviewedBy, reviewedAtUtc = doc.ReviewedAtUtc, reviewNote = doc.ReviewNote });
+    return Results.Ok(new
+    {
+        decision = doc.ReviewDecision.ToString(),
+        reviewedBy = doc.ReviewedBy,
+        reviewedAtUtc = doc.ReviewedAtUtc,
+        reviewNote = doc.ReviewNote,
+        firstApprovedBy = doc.FirstApprovedBy
+    });
 });
 
 api.MapDelete("/documents/{id:guid}", async (
     Guid id,
     string? reason,
     HttpContext http,
+    AppDbContext db,
     IDocumentDeletionService deletionService,
     CancellationToken ct) =>
 {
-    var actor = http.User.Identity!.Name!;
+    var actorCtx = GovernanceEndpoints.GetActor(http);
+    var docMeta = await db.Documents
+        .AsNoTracking()
+        .Where(d => d.Id == id)
+        .Select(d => new { d.TeamId, d.LegalHold })
+        .FirstOrDefaultAsync(ct);
+
+    if (docMeta is null)
+    {
+        return Results.NotFound();
+    }
+
+    if (!AccessControlRules.CanWriteResource(actorCtx, docMeta.TeamId))
+    {
+        return Results.Forbid();
+    }
+
+    if (docMeta.LegalHold)
+    {
+        return Results.Conflict(new { error = "This document is under legal hold and cannot be deleted." });
+    }
+
     var outcome = await deletionService.DeleteAsync(
         id,
-        actor,
+        actorCtx.Username,
         reason,
         http.Connection.RemoteIpAddress?.ToString(),
         ct);
@@ -850,6 +944,12 @@ api.MapPut("/settings", async (
     AppDbContext db,
     CancellationToken ct) =>
 {
+    var actor = GovernanceEndpoints.GetActor(http);
+    if (!AccessControlRules.CanManagePoliciesAndUsers(actor))
+    {
+        return Results.Forbid();
+    }
+
     var problem = ValidateSettings(req);
     if (problem is not null)
     {
@@ -877,6 +977,7 @@ api.MapPut("/settings", async (
 });
 
 api.MapCaseEndpoints();
+api.MapGovernanceEndpoints();
 
 app.Run();
 
@@ -905,6 +1006,8 @@ static async Task SignInAsync(HttpContext http, AppDbContext db, string username
         [
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new Claim(ClaimTypes.Name, user.Username),
+            new Claim(ClaimTypes.Role, user.Role.ToString()),
+            new Claim(GovernanceEndpoints.TeamClaim, user.TeamId),
             new Claim(SecurityStampClaim, user.SecurityStamp)
         ],
         CookieAuthenticationDefaults.AuthenticationScheme);

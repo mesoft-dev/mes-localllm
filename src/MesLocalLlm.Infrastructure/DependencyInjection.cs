@@ -27,6 +27,8 @@ public static class DependencyInjection
         services.AddScoped<ISettingsService, SettingsService>();
         services.AddScoped<IDocumentDeletionService, DocumentDeletionService>();
         services.AddScoped<IDocumentUploadRegistrationService, DocumentUploadRegistrationService>();
+        services.AddScoped<IRetentionService, RetentionService>();
+        services.AddScoped<IDocumentJobQueueService, DocumentJobQueueService>();
 
         return services;
     }

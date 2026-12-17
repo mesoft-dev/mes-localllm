@@ -6,6 +6,7 @@ using MesLocalLlm.Core.Entities;
 using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
 using MesLocalLlm.Core.Scenarios;
+using MesLocalLlm.Core.Security;
 using MesLocalLlm.Infrastructure.Data;
 using MesLocalLlm.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
@@ -34,6 +35,7 @@ public static class CaseEndpoints
         });
 
         api.MapGet("/cases", async (
+            HttpContext http,
             AppDbContext db,
             string? scenarioId,
             string? status,
@@ -42,7 +44,12 @@ public static class CaseEndpoints
             int skip = 0,
             CancellationToken ct = default) =>
         {
+            var actor = GovernanceEndpoints.GetActor(http);
             IQueryable<ReviewCase> query = db.Cases.AsNoTracking();
+            if (actor.Role == UserRole.Specialist)
+            {
+                query = query.Where(c => c.TeamId == actor.TeamId);
+            }
 
             if (!string.IsNullOrWhiteSpace(scenarioId))
             {
@@ -111,7 +118,13 @@ public static class CaseEndpoints
                 return Results.BadRequest(new { error = $"Scenario '{req.ScenarioId}' is not active or does not exist." });
             }
 
-            var actor = http.User.Identity?.Name;
+            var actorCtx = GovernanceEndpoints.GetActor(http);
+            if (actorCtx.Role == UserRole.Auditor)
+            {
+                return Results.Forbid();
+            }
+
+            var actor = actorCtx.Username;
             var title = string.IsNullOrWhiteSpace(req.Title)
                 ? $"{scenario.Name} ({DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm})"
                 : GovernanceRules.Truncate(req.Title.Trim(), 260)!;
@@ -126,6 +139,7 @@ public static class CaseEndpoints
                 ReviewDecision = ReviewDecision.Pending,
                 AppliedEgressPolicy = scenario.ParsedMaxEgressPolicy,
                 DataLeftNetwork = false,
+                TeamId = actorCtx.TeamId,
                 CreatedBy = GovernanceRules.Truncate(actor, 64),
                 CreatedAtUtc = DateTimeOffset.UtcNow
             };
@@ -147,8 +161,20 @@ public static class CaseEndpoints
             return Results.Created($"/api/cases/{reviewCase.Id}", detail);
         });
 
-        api.MapGet("/cases/{id:guid}", async (Guid id, AppDbContext db, CancellationToken ct) =>
+        api.MapGet("/cases/{id:guid}", async (Guid id, HttpContext http, AppDbContext db, CancellationToken ct) =>
         {
+            var actor = GovernanceEndpoints.GetActor(http);
+            var teamId = await db.Cases.AsNoTracking().Where(c => c.Id == id).Select(c => c.TeamId).FirstOrDefaultAsync(ct);
+            if (teamId is null)
+            {
+                return Results.NotFound();
+            }
+
+            if (!AccessControlRules.CanReadResource(actor, teamId))
+            {
+                return Results.Forbid();
+            }
+
             var detail = await BuildCaseDetailAsync(db, id, ct);
             return detail is null ? Results.NotFound() : Results.Ok(detail);
         });
@@ -405,12 +431,52 @@ public static class CaseEndpoints
                 return Results.BadRequest(new { error = $"A written note is required to approve a case with '{reviewCase.EvaluationOutcome}' rule findings." });
             }
 
-            var actor = http.User.Identity!.Name!;
+            var actorCtx = GovernanceEndpoints.GetActor(http);
+            if (!AccessControlRules.CanWriteResource(actorCtx, reviewCase.TeamId))
+            {
+                return Results.Forbid();
+            }
+
+            var actor = actorCtx.Username;
             var previous = reviewCase.ReviewDecision;
-            reviewCase.ReviewDecision = decision;
-            reviewCase.ReviewedBy = decision == ReviewDecision.Pending ? null : actor;
-            reviewCase.ReviewedAtUtc = decision == ReviewDecision.Pending ? null : DateTimeOffset.UtcNow;
-            reviewCase.ReviewNote = decision == ReviewDecision.Pending ? null : note;
+            if (decision == ReviewDecision.Approved)
+            {
+                var approval = AccessControlRules.ApplyCaseApproval(reviewCase, actorCtx, note, DateTimeOffset.UtcNow);
+                if (approval.Error is not null)
+                {
+                    return Results.Conflict(new { error = approval.Error });
+                }
+
+                if (approval.AwaitingSecondReviewer)
+                {
+                    db.AuditLogs.Add(new AuditLog
+                    {
+                        EventType = "CaseFirstApproved",
+                        Severity = "Info",
+                        Actor = GovernanceRules.Truncate(actor, 64),
+                        Message = GovernanceRules.Truncate($"'{actor}' recorded first approval on case '{reviewCase.Title}'. Second reviewer required.", 1000)!,
+                        DataLeftNetwork = false,
+                        MetadataJson = JsonSerializer.Serialize(new { caseId = reviewCase.Id, firstApprovedBy = reviewCase.FirstApprovedBy, note }),
+                        CreatedAtUtc = DateTimeOffset.UtcNow
+                    });
+                    await db.SaveChangesAsync(ct);
+                    var pendingDetail = await BuildCaseDetailAsync(db, id, ct);
+                    return Results.Ok(pendingDetail);
+                }
+            }
+            else
+            {
+                reviewCase.ReviewDecision = decision;
+                reviewCase.ReviewedBy = decision == ReviewDecision.Pending ? null : actor;
+                reviewCase.ReviewedAtUtc = decision == ReviewDecision.Pending ? null : DateTimeOffset.UtcNow;
+                reviewCase.ReviewNote = decision == ReviewDecision.Pending ? null : note;
+                if (decision == ReviewDecision.Pending)
+                {
+                    reviewCase.FirstApprovedBy = null;
+                    reviewCase.FirstApprovedAtUtc = null;
+                    reviewCase.FirstApprovalNote = null;
+                }
+            }
 
             db.AuditLogs.Add(new AuditLog
             {

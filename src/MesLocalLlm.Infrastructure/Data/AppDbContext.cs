@@ -16,6 +16,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<CaseFieldEvidence> CaseFieldEvidences => Set<CaseFieldEvidence>();
     public DbSet<CaseRuleResult> CaseRuleResults => Set<CaseRuleResult>();
     public DbSet<CaseFieldRevision> CaseFieldRevisions => Set<CaseFieldRevision>();
+    public DbSet<RetentionPolicy> RetentionPolicies => Set<RetentionPolicy>();
+    public DbSet<DeletionTombstone> DeletionTombstones => Set<DeletionTombstone>();
+    public DbSet<DocumentProcessingJob> ProcessingJobs => Set<DocumentProcessingJob>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -39,6 +42,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.ReviewDecision).HasConversion<string>().HasMaxLength(20);
             entity.Property(x => x.ReviewedBy).HasMaxLength(64);
             entity.Property(x => x.ReviewNote).HasMaxLength(1000);
+            entity.Property(x => x.FirstApprovedBy).HasMaxLength(64);
+            entity.Property(x => x.FirstApprovalNote).HasMaxLength(1000);
+            entity.Property(x => x.TeamId).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.UploadedBy).HasMaxLength(64);
+            entity.Property(x => x.LegalHoldReason).HasMaxLength(500);
+            entity.Property(x => x.LegalHoldBy).HasMaxLength(64);
             entity.Property(x => x.DuplicateOfFileName).HasMaxLength(260);
             entity.Property(x => x.IdempotencyKey).HasMaxLength(128);
             entity.Property(x => x.ScenarioId).HasMaxLength(100);
@@ -69,6 +78,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Username).HasMaxLength(64).IsRequired();
             entity.Property(x => x.PasswordHash).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Role).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.TeamId).HasMaxLength(64).IsRequired();
             entity.Property(x => x.SecurityStamp).HasMaxLength(64).IsRequired();
         });
 
@@ -128,7 +139,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.ReviewDecision).HasConversion<string>().HasMaxLength(20);
             entity.Property(x => x.AppliedEgressPolicy).HasConversion<string>().HasMaxLength(30);
             entity.Property(x => x.ProcessingError).HasMaxLength(1000);
+            entity.Property(x => x.TeamId).HasMaxLength(64).IsRequired();
             entity.Property(x => x.CreatedBy).HasMaxLength(64);
+            entity.Property(x => x.FirstApprovedBy).HasMaxLength(64);
+            entity.Property(x => x.FirstApprovalNote).HasMaxLength(1000);
             entity.Property(x => x.ReviewedBy).HasMaxLength(64);
             entity.Property(x => x.ReviewNote).HasMaxLength(1000);
 
@@ -228,6 +242,37 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
                 .OnDelete(DeleteBehavior.Cascade);
 
             entity.HasIndex(x => new { x.CaseId, x.RevisedAtUtc });
+        });
+
+        modelBuilder.Entity<RetentionPolicy>(entity =>
+        {
+            entity.ToTable("retention_policies");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.UpdatedBy).HasMaxLength(64);
+        });
+
+        modelBuilder.Entity<DeletionTombstone>(entity =>
+        {
+            entity.ToTable("deletion_tombstones");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Sha256Hash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Scope).HasMaxLength(30).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Reason).HasMaxLength(500);
+            entity.HasIndex(x => x.DocumentId);
+        });
+
+        modelBuilder.Entity<DocumentProcessingJob>(entity =>
+        {
+            entity.ToTable("document_processing_jobs");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.OverridePolicy).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.Stage).HasMaxLength(60).IsRequired();
+            entity.Property(x => x.WorkerId).HasMaxLength(100);
+            entity.Property(x => x.LastError).HasMaxLength(1000);
+            entity.HasIndex(x => new { x.Status, x.LeaseExpiresAtUtc });
+            entity.HasIndex(x => x.DocumentId);
         });
     }
 }

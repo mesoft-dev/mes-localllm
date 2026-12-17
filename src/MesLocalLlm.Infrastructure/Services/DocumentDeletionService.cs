@@ -93,6 +93,16 @@ public sealed class DocumentDeletionService(AppDbContext db) : IDocumentDeletion
             ip = remoteIp
         };
 
+        db.DeletionTombstones.Add(new DeletionTombstone
+        {
+            DocumentId = documentId,
+            Sha256Hash = doc.Sha256Hash,
+            Scope = "Document",
+            Actor = GovernanceRules.Truncate(actor, 64)!,
+            Reason = normalizedReason,
+            DeletedAtUtc = deletedAtUtc
+        });
+
         db.AuditLogs.Add(new AuditLog
         {
             DocumentId = documentId,

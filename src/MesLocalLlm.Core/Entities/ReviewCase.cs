@@ -30,7 +30,11 @@ public sealed class ReviewCase
     public DataEgressPolicy AppliedEgressPolicy { get; set; } = DataEgressPolicy.LocalOnly;
     public bool DataLeftNetwork { get; set; }
 
+    public string TeamId { get; set; } = "default";
     public string? CreatedBy { get; set; }
+    public string? FirstApprovedBy { get; set; }
+    public DateTimeOffset? FirstApprovedAtUtc { get; set; }
+    public string? FirstApprovalNote { get; set; }
     public string? ReviewedBy { get; set; }
     public DateTimeOffset? ReviewedAtUtc { get; set; }
     public string? ReviewNote { get; set; }

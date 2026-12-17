@@ -135,7 +135,67 @@ public static class SchemaUpgrade
             "ScenarioVersion" varchar(32) NOT NULL,
             "RevisedAtUtc" timestamp with time zone NOT NULL)
         """,
-        """CREATE INDEX IF NOT EXISTS ix_case_field_revisions_case_time ON case_field_revisions ("CaseId", "RevisedAtUtc")"""
+        """CREATE INDEX IF NOT EXISTS ix_case_field_revisions_case_time ON case_field_revisions ("CaseId", "RevisedAtUtc")""",
+        // G1: Personal accounts (role + team), team-scoped files, and four-eyes dual approval columns.
+        """ALTER TABLE app_users ADD COLUMN IF NOT EXISTS "Role" varchar(30) NOT NULL DEFAULT 'Admin'""",
+        """ALTER TABLE app_users ADD COLUMN IF NOT EXISTS "TeamId" varchar(64) NOT NULL DEFAULT 'default'""",
+        """ALTER TABLE app_users ADD COLUMN IF NOT EXISTS "IsActive" boolean NOT NULL DEFAULT TRUE""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "TeamId" varchar(64) NOT NULL DEFAULT 'default'""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "UploadedBy" varchar(64) NULL""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "FirstApprovedBy" varchar(64) NULL""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "FirstApprovedAtUtc" timestamp with time zone NULL""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "FirstApprovalNote" varchar(1000) NULL""",
+        """ALTER TABLE review_cases ADD COLUMN IF NOT EXISTS "TeamId" varchar(64) NOT NULL DEFAULT 'default'""",
+        """ALTER TABLE review_cases ADD COLUMN IF NOT EXISTS "FirstApprovedBy" varchar(64) NULL""",
+        """ALTER TABLE review_cases ADD COLUMN IF NOT EXISTS "FirstApprovedAtUtc" timestamp with time zone NULL""",
+        """ALTER TABLE review_cases ADD COLUMN IF NOT EXISTS "FirstApprovalNote" varchar(1000) NULL""",
+        // G3: Legal hold, retention schedules, and deletion tombstones.
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "LegalHold" boolean NOT NULL DEFAULT FALSE""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "LegalHoldReason" varchar(500) NULL""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "LegalHoldBy" varchar(64) NULL""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "LegalHoldAtUtc" timestamp with time zone NULL""",
+        """
+        CREATE TABLE IF NOT EXISTS retention_policies (
+            "Id" integer PRIMARY KEY,
+            "PdfRetentionDays" integer NOT NULL DEFAULT 365,
+            "ExtractedTextRetentionDays" integer NOT NULL DEFAULT 365,
+            "AgentOutputRetentionDays" integer NOT NULL DEFAULT 180,
+            "AuditLogRetentionDays" integer NOT NULL DEFAULT 2555,
+            "BackupRetentionDays" integer NOT NULL DEFAULT 90,
+            "UpdatedBy" varchar(64) NULL,
+            "UpdatedAtUtc" timestamp with time zone NOT NULL)
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS deletion_tombstones (
+            "Id" uuid PRIMARY KEY,
+            "DocumentId" uuid NOT NULL,
+            "Sha256Hash" varchar(64) NOT NULL,
+            "Scope" varchar(30) NOT NULL,
+            "Actor" varchar(64) NOT NULL,
+            "Reason" varchar(500) NULL,
+            "DeletedAtUtc" timestamp with time zone NOT NULL)
+        """,
+        """CREATE INDEX IF NOT EXISTS ix_deletion_tombstones_doc ON deletion_tombstones ("DocumentId")""",
+        // T1: Persistent document processing job queue.
+        """
+        CREATE TABLE IF NOT EXISTS document_processing_jobs (
+            "Id" uuid PRIMARY KEY,
+            "DocumentId" uuid NOT NULL,
+            "RequestFrontierEscalation" boolean NOT NULL DEFAULT FALSE,
+            "OverridePolicy" varchar(30) NULL,
+            "Status" varchar(20) NOT NULL DEFAULT 'Queued',
+            "Stage" varchar(60) NOT NULL DEFAULT 'Queued',
+            "WorkerId" varchar(100) NULL,
+            "LeaseExpiresAtUtc" timestamp with time zone NULL,
+            "AttemptCount" integer NOT NULL DEFAULT 0,
+            "MaxAttempts" integer NOT NULL DEFAULT 3,
+            "FrontierCallDispatched" boolean NOT NULL DEFAULT FALSE,
+            "LastError" varchar(1000) NULL,
+            "CreatedAtUtc" timestamp with time zone NOT NULL,
+            "CompletedAtUtc" timestamp with time zone NULL)
+        """,
+        """CREATE INDEX IF NOT EXISTS ix_jobs_status_lease ON document_processing_jobs ("Status", "LeaseExpiresAtUtc")""",
+        """CREATE INDEX IF NOT EXISTS ix_jobs_doc ON document_processing_jobs ("DocumentId")"""
     ];
 
     public static async Task ApplyAsync(AppDbContext db, CancellationToken cancellationToken = default)
