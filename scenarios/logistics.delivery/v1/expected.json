@@ -1,0 +1,27 @@
+{
+  "scenarioId": "logistics.delivery",
+  "version": "v1",
+  "egressPolicy": "LocalOnly",
+  "externalModelCalls": 0,
+  "cases": [
+    {
+      "id": "s3_partial_shortage_with_duplicate_and_distractors",
+      "description": "100 adet dispatched; 60 + 35 adet delivered + exact duplicate of 35 adet receipt + another shipment (SHP-2026-999) + 5 koli row -> open deficit must remain strictly -5 adet",
+      "expectedOutcome": "Mismatch",
+      "expectedDifference": -5,
+      "expectedUnit": "adet"
+    },
+    {
+      "id": "s3_closed_with_third_receipt",
+      "description": "Adding a third unique receipt for 5 adet closes the deficit (60 + 35 + 5 = 100 adet) -> Pass",
+      "expectedOutcome": "Pass",
+      "expectedDifference": 0,
+      "expectedUnit": "adet"
+    },
+    {
+      "id": "s3_conflicting_receipt_versions",
+      "description": "Two receipts share the same receipt_no with conflicting quantities (35 vs 40) -> Unknown (manual review)",
+      "expectedOutcome": "Unknown"
+    }
+  ]
+}

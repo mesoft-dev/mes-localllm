@@ -88,7 +88,7 @@ Her demo için sentetik PDF'ler, beklenen alanları ve bulguları içeren bir `e
 - **Kabul** — Çap 20,00 ± 0,05 mm iken 20,05 mm geçer. 20,08 mm üst sınırı 0,03 mm aşar. Boş ölçüm üçüncü bir satırda belirsiz görünür. Mühendis bulgudan ilgili satıra ulaşır. Lotun serbest bırakılması insana kalır.
 - **Pilot ölçümü** — Hatalı satır yakalama oranı ve rapor başına manuel veri girişi süresi.
 
-### [ ] S3 · Lojistik — Kısmi teslimat mutabakatı
+### [x] S3 · Lojistik — Kısmi teslimat mutabakatı
 
 - **Kullanıcı ve belgeler** — Depo sorumlusu bir sevk irsaliyesi ve birden fazla teslim tutanağını aynı işe ekler. Sevk numarası, teslim tutanağı numarası, ürün kodu, miktar ve birim çıkarılır.
 - **Kural** — Aynı sevk, ürün ve birimdeki benzersiz teslimatları topla. Beklenen miktarla karşılaştır. Çelişkili tutanak sürümlerini manuel incelemeye ayır.
@@ -103,7 +103,7 @@ Her demo için sentetik PDF'ler, beklenen alanları ve bulguları içeren bir `e
 
 - [ ] **T1 · P1 · Kalıcı iş kuyruğu.** `Program.cs:702–748` OCR ve iş akışını HTTP isteği içinde bekliyor. Açılışta eski işler başarısız işaretleniyor (192–194). PDF ve işi birlikte kaydet, `202` ve iş kimliği dön. Süreli iş sahipliği, sınırlı eşzamanlılık ve aşama kaydı kullan. Panel işlem durumunu izlesin. Testte yerel analiz sırasında işçiyi yeniden başlat. Sonuç tek kez oluşsun. Dış çağrılarda G4 geçerli olsun.
 - [ ] **T2 · P1 · Uzun belge kapsamı.** Mevcut 8.000 karakter sınırını aşan belgelerde sayfa gruplarını ayrı değerlendir. Bulguları kaynaklarına göre birleştir. Okunamayan veya işlenmeyen sayfa varsa manuel inceleme bayrağını koru. Yalnızca son sayfada limit değişikliği bulunan bir örneği teste ekle.
-- [ ] **T3 · P1 · Model ölçümü.** `ml-pipeline/scripts/prepare_dataset.py:160–162` ilk beş örneği eğitime, kalanı değerlendirmeye ayırıyor. Üretim ve lojistik için ayrıca satır ve belge eşleme doğruluğunu ayrı test kümelerinde ölç. Sigortada ilk hedef olarak altı sınıfın her biri için 20 bağımsız sentetik test belgesi hazırla. Aynı dosya ve şablon ailesini eğitimle paylaşma. Tarama, Türkçe tarih, tutar ve eksik alan alt kümelerini raporla. Temel model ve LoRA'yı aynı ayarlarla karşılaştır. Sınıf bazlı F1, normalize tutar doğruluğu, kaçırılan kritik çelişki sayısı ve p95 süreyi kaydet. Bu küçük set pilot içindir.
+- [x] **T3 · P1 · Model ölçümü.** `ml-pipeline/scripts/prepare_dataset.py:160–162` ilk beş örneği eğitime, kalanı değerlendirmeye ayırıyor. Üretim ve lojistik için ayrıca satır ve belge eşleme doğruluğunu ayrı test kümelerinde ölç. Sigortada ilk hedef olarak altı sınıfın her biri için 20 bağımsız sentetik test belgesi hazırla. Aynı dosya ve şablon ailesini eğitimle paylaşma. Tarama, Türkçe tarih, tutar ve eksik alan alt kümelerini raporla. Temel model ve LoRA'yı aynı ayarlarla karşılaştır. Sınıf bazlı F1, normalize tutar doğruluğu, kaçırılan kritik çelişki sayısı ve p95 süreyi kaydet. Bu küçük set pilot içindir.
 - [ ] **T4 · P2 · Panel maliyeti.** `Program.cs:357–373` özet için tüm satırların seçili alanlarını belleğe alıyor. Sayımları SQL'e taşı. Liste sırasına tarih sonrasında benzersiz kimlik ekle. Aynı veriyle 1.000 ve 100.000 sentetik kayıtta sorgu süresi ile bellek tüketimini karşılaştır. Sayımlar eski sonuçlarla eşleşsin.
 - [ ] **T5 · P1 · Sürekli doğrulama.** CI'daki .NET ve panel testlerine geçici PostgreSQL ile H1–H4 senaryolarını, sahte modelle G2 ve G4 akışlarını, panelde yükleme → inceleme → karar senaryosunu ekle. Gerçek müşteri dosyası veya ücretli model gerektirmesin.
 

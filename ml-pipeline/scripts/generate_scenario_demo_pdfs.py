@@ -94,6 +94,72 @@ def main() -> None:
         ],
     )
 
+    # S3: Logistics Partial Delivery Reconciliation (100 adet dispatched, 60 + 35 + duplicate + 5 + distractors)
+    s3_dir = ROOT / "scenarios" / "logistics.delivery" / "v1" / "samples"
+    write_pdf(
+        s3_dir / "s3_dispatch_100.pdf",
+        "MESOFT LOJISTIK A.S. - SEVK IRSALIYESI",
+        [
+            "Sevk No: SHP-2026-0100",
+            "Satir | Urun Kodu | Sevk Miktari | Birim",
+            "1 | SKU-550 | 100 | adet",
+        ],
+    )
+    write_pdf(
+        s3_dir / "s3_receipt_01_60.pdf",
+        "MESOFT LOJISTIK A.S. - TESLIM TUTANAGI #1",
+        [
+            "Sevk No: SHP-2026-0100 | Tutanak No: TSL-2026-001",
+            "Satir | Urun Kodu | Teslim Miktari | Birim",
+            "1 | SKU-550 | 60 | adet",
+        ],
+    )
+    write_pdf(
+        s3_dir / "s3_receipt_02_35.pdf",
+        "MESOFT LOJISTIK A.S. - TESLIM TUTANAGI #2",
+        [
+            "Sevk No: SHP-2026-0100 | Tutanak No: TSL-2026-002",
+            "Satir | Urun Kodu | Teslim Miktari | Birim",
+            "1 | SKU-550 | 35 | adet",
+        ],
+    )
+    write_pdf(
+        s3_dir / "s3_receipt_02_duplicate_copy.pdf",
+        "MESOFT LOJISTIK A.S. - TESLIM TUTANAGI #2 (KOPYA)",
+        [
+            "Sevk No: SHP-2026-0100 | Tutanak No: TSL-2026-002",
+            "Satir | Urun Kodu | Teslim Miktari | Birim",
+            "1 | SKU-550 | 35 | adet",
+        ],
+    )
+    write_pdf(
+        s3_dir / "s3_receipt_03_5.pdf",
+        "MESOFT LOJISTIK A.S. - TESLIM TUTANAGI #3",
+        [
+            "Sevk No: SHP-2026-0100 | Tutanak No: TSL-2026-003",
+            "Satir | Urun Kodu | Teslim Miktari | Birim",
+            "1 | SKU-550 | 5 | adet",
+        ],
+    )
+    write_pdf(
+        s3_dir / "s3_receipt_distractor_other_shipment_and_koli.pdf",
+        "MESOFT LOJISTIK A.S. - DIGER SEVK VE KOLI TUTANAGI",
+        [
+            "Tutanak No: TSL-2026-099",
+            "1 | SHP-2026-9999 | SKU-550 | 5 | adet",
+            "2 | SHP-2026-0100 | SKU-550 | 5 | koli",
+        ],
+    )
+    write_pdf(
+        s3_dir / "s3_receipt_02_conflicting.pdf",
+        "MESOFT LOJISTIK A.S. - TESLIM TUTANAGI #2 (CELISKILI SURUM)",
+        [
+            "Sevk No: SHP-2026-0100 | Tutanak No: TSL-2026-002",
+            "Satir | Urun Kodu | Teslim Miktari | Birim",
+            "1 | SKU-550 | 40 | adet",
+        ],
+    )
+
 
 if __name__ == "__main__":
     main()

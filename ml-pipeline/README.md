@@ -29,4 +29,13 @@ python scripts/train_lora.py --base-model Qwen/Qwen2.5-3B-Instruct --epochs 3
 # Note: the Modelfile uses the base qwen2.5:3b model. Loading the trained adapter
 # (merge and GGUF export, then point FROM at the file) is not automated yet.
 ollama create mesguard-insurance-lora -f Modelfile
+
+# 5. Generate S1/S2/S3 multi-sector demo PDFs (Insurance, Manufacturing QC, Logistics)
+python scripts/generate_scenario_demo_pdfs.py
+
+# 6. Generate T3 independent holdout benchmarks (120 insurance + 12 QC + 12 logistics)
+python scripts/generate_eval_benchmark.py
+
+# 7. Compare Base vs LoRA local models under identical decoding settings (or --offline-dry-run)
+python scripts/evaluate_models.py --base-model qwen2.5:3b --lora-model mesguard-insurance-lora
 ```

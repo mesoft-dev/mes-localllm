@@ -20,14 +20,18 @@ public sealed class ScenarioRegistryTests
 
         var s1 = registry.GetScenario("insurance.claim", "v1");
         var s2 = registry.GetScenario("manufacturing.qc", "v1");
+        var s3 = registry.GetScenario("logistics.delivery", "v1");
 
         Assert.NotNull(s1);
         Assert.NotNull(s2);
+        Assert.NotNull(s3);
         Assert.Equal(DataEgressPolicy.LocalOnly, s1!.ParsedMaxEgressPolicy);
         Assert.Equal(DataEgressPolicy.LocalOnly, s2!.ParsedMaxEgressPolicy);
+        Assert.Equal(DataEgressPolicy.LocalOnly, s3!.ParsedMaxEgressPolicy);
         Assert.Equal(3, s1.Roles.Count);
         Assert.Single(s2.Roles);
         Assert.True(s2.Roles[0].RepeatingRows);
+        Assert.Equal(2, s3.Roles.Count);
     }
 
     [Fact]

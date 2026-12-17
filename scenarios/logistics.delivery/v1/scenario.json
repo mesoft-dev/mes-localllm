@@ -1,0 +1,135 @@
+{
+  "id": "logistics.delivery",
+  "version": "v1",
+  "name": "Lojistik — Kısmi Teslimat Mutabakatı",
+  "description": "Bir sevk irsaliyesini birden fazla teslim tutanağı ile sevk no, ürün kodu ve birim bazında karşılaştırır; mükerrer tutanak kopyalarını çift saymaz, çelişkili sürümleri manuel incelemeye ayırır.",
+  "maxEgressPolicy": "LocalOnly",
+  "extractionGuidance": "Extract shipment_no, item_code, quantity, unit (e.g. adet, koli) and receipt_no (for delivery_receipt) per table row. Preserve exact receipt numbers and units. Never mix different units or convert missing quantities to zero.",
+  "roles": [
+    {
+      "id": "dispatch_note",
+      "label": "Sevk İrsaliyesi",
+      "minCount": 1,
+      "maxCount": 1,
+      "repeatingRows": true
+    },
+    {
+      "id": "delivery_receipt",
+      "label": "Teslim Tutanağı",
+      "minCount": 1,
+      "maxCount": 20,
+      "repeatingRows": true
+    }
+  ],
+  "fields": [
+    {
+      "key": "shipment_no",
+      "label": "Sevk No",
+      "role": "dispatch_note",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Sevk No", "Irsaliye No", "Sevkiyat No"]
+    },
+    {
+      "key": "item_code",
+      "label": "Ürün Kodu",
+      "role": "dispatch_note",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Urun Kodu", "Ürün Kodu", "SKU", "Stok Kodu"]
+    },
+    {
+      "key": "expected_quantity",
+      "label": "Sevk Miktarı",
+      "role": "dispatch_note",
+      "dataType": "decimal",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Sevk Miktari", "Beklenen Miktar", "Miktar"]
+    },
+    {
+      "key": "unit",
+      "label": "Birim",
+      "role": "dispatch_note",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Birim", "Olcu Birimi"]
+    },
+    {
+      "key": "shipment_no",
+      "label": "Sevk No",
+      "role": "delivery_receipt",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Sevk No", "Irsaliye No"]
+    },
+    {
+      "key": "receipt_no",
+      "label": "Teslim Tutanağı No",
+      "role": "delivery_receipt",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Tutanak No", "Teslim Tutanagi No", "Teslim No"]
+    },
+    {
+      "key": "item_code",
+      "label": "Ürün Kodu",
+      "role": "delivery_receipt",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Urun Kodu", "Ürün Kodu", "SKU"]
+    },
+    {
+      "key": "delivered_quantity",
+      "label": "Teslim Miktarı",
+      "role": "delivery_receipt",
+      "dataType": "decimal",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Teslim Miktari", "Teslim Alinan", "Miktar"]
+    },
+    {
+      "key": "unit",
+      "label": "Birim",
+      "role": "delivery_receipt",
+      "dataType": "string",
+      "repeating": true,
+      "required": true,
+      "showInTable": true,
+      "aliases": ["Birim"]
+    }
+  ],
+  "rules": [
+    {
+      "id": "partial_delivery_reconciliation",
+      "title": "Kısmi Teslimat Miktar Mutabakatı",
+      "operation": "grouped_sum_equals",
+      "expectedRole": "dispatch_note",
+      "expectedGroupFieldKey": "shipment_no",
+      "expectedItemFieldKey": "item_code",
+      "expectedQuantityFieldKey": "expected_quantity",
+      "expectedUnitFieldKey": "unit",
+      "actualRole": "delivery_receipt",
+      "actualGroupFieldKey": "shipment_no",
+      "actualItemFieldKey": "item_code",
+      "actualQuantityFieldKey": "delivered_quantity",
+      "actualUnitFieldKey": "unit",
+      "receiptIdFieldKey": "receipt_no",
+      "description": "Aynı sevk, ürün ve birimdeki benzersiz teslimat tutanaklarını toplar; kopya tutanakları çift saymaz, çelişkili tutanak sürümlerini belirsiz (Unknown) olarak işaretler."
+    }
+  ]
+}
