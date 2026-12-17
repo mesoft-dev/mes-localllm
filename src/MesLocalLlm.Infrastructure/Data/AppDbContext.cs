@@ -39,6 +39,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.Property(x => x.RiskLevel).HasConversion<string>().HasMaxLength(20);
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
             entity.Property(x => x.AppliedEgressPolicy).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.ExternalCallState).HasConversion<string>().HasMaxLength(30);
+            entity.Property(x => x.ExternalCallRequestId).HasMaxLength(64);
+            entity.Property(x => x.ExternalCallModel).HasMaxLength(120);
+            entity.Property(x => x.ExternalCallRule).HasMaxLength(120);
             entity.Property(x => x.ReviewDecision).HasConversion<string>().HasMaxLength(20);
             entity.Property(x => x.ReviewedBy).HasMaxLength(64);
             entity.Property(x => x.ReviewNote).HasMaxLength(1000);

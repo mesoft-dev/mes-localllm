@@ -752,13 +752,24 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                           </td>
                           <td data-label="Privacy / Egress" className="px-4 py-3">
                             {doc.dataLeftNetwork ? (
-                              <span className="inline-flex items-center gap-1 text-xs text-amber-300">
+                              <span
+                                className={`inline-flex items-center gap-1 text-xs ${
+                                  doc.externalCallState === 'DispatchedUncertain' || doc.externalCallState === 'Failed'
+                                    ? 'text-rose-300'
+                                    : 'text-amber-300'
+                                }`}
+                              >
                                 <Globe className="h-3.5 w-3.5" />{' '}
-                                {doc.frontierEscalationExecuted ? 'Frontier Escalated' : 'Sent, no reply'}
+                                {doc.externalCallState === 'Succeeded' || doc.frontierEscalationExecuted
+                                  ? 'Frontier Succeeded'
+                                  : doc.externalCallState === 'Failed'
+                                    ? 'Frontier Failed'
+                                    : 'External Call Uncertain'}
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-xs text-emerald-300">
-                                <CheckCircle2 className="h-3.5 w-3.5" /> 100% Local
+                                <CheckCircle2 className="h-3.5 w-3.5" />{' '}
+                                {doc.externalCallState === 'BlockedByPolicy' ? '100% Local (Blocked)' : '100% Local'}
                               </span>
                             )}
                           </td>

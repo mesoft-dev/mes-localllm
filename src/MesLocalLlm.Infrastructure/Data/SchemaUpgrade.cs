@@ -195,7 +195,12 @@ public static class SchemaUpgrade
             "CompletedAtUtc" timestamp with time zone NULL)
         """,
         """CREATE INDEX IF NOT EXISTS ix_jobs_status_lease ON document_processing_jobs ("Status", "LeaseExpiresAtUtc")""",
-        """CREATE INDEX IF NOT EXISTS ix_jobs_doc ON document_processing_jobs ("DocumentId")"""
+        """CREATE INDEX IF NOT EXISTS ix_jobs_doc ON document_processing_jobs ("DocumentId")""",
+        // G4: Explicit auditable external model call states and request tracking.
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallState" varchar(30) NOT NULL DEFAULT 'None'""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallRequestId" varchar(64) NULL""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallModel" varchar(120) NULL""",
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallRule" varchar(120) NULL"""
     ];
 
     public static async Task ApplyAsync(AppDbContext db, CancellationToken cancellationToken = default)

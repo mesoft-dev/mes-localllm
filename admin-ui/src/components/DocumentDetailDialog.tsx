@@ -258,10 +258,15 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
               >
                 {document.dataLeftNetwork ? <Globe className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
                 {!document.dataLeftNetwork
-                  ? '100% Local — Zero Data Egress'
-                  : document.frontierEscalationExecuted
-                    ? 'Frontier Escalated'
-                    : 'Sent to Frontier, no reply'}
+                  ? document.externalCallState === 'BlockedByPolicy'
+                    ? '100% Local — External Blocked by Policy'
+                    : '100% Local — Zero Data Egress'
+                  : document.externalCallState === 'Succeeded' || document.frontierEscalationExecuted
+                    ? 'Frontier Call Succeeded'
+                    : document.externalCallState === 'Failed'
+                      ? 'Frontier Reply Invalid / Failed'
+                      : 'External Call Uncertain (No Reply)'}
+                {document.externalCallRequestId ? ` · #${document.externalCallRequestId.slice(0, 8)}` : ''}
               </span>
               {document.piiDetected && (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/15 px-3 py-1 text-xs font-medium text-indigo-300 ring-1 ring-indigo-500/30">

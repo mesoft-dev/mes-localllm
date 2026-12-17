@@ -30,7 +30,8 @@ public sealed record DocumentListItemDto(
     DateTimeOffset UploadedAtUtc,
     DateTimeOffset? ProcessedAtUtc,
     bool IsDuplicate,
-    string ReviewDecision);
+    string ReviewDecision,
+    string ExternalCallState = "None");
 
 public sealed record DocumentListPageDto(IReadOnlyList<DocumentListItemDto> Items, int Total);
 
@@ -72,7 +73,9 @@ public sealed record DocumentDetailDto(
     bool IsDuplicate = false,
     Guid? DuplicateOfId = null,
     string? DuplicateOfFileName = null,
-    DateTimeOffset? DuplicateOfUploadedAtUtc = null);
+    DateTimeOffset? DuplicateOfUploadedAtUtc = null,
+    string ExternalCallState = "None",
+    string? ExternalCallRequestId = null);
 
 public sealed record ReviewRequest(string Decision, string? Note);
 

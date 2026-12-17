@@ -6,6 +6,7 @@ using MesLocalLlm.Core;
 using MesLocalLlm.Core.Entities;
 using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
+using MesLocalLlm.Core.Security;
 using MesLocalLlm.Infrastructure.Data;
 using Microsoft.Agents.AI;
 using Microsoft.EntityFrameworkCore;
@@ -418,15 +419,18 @@ public sealed class InsuranceDocumentWorkflow(
     {
         if (appliedPolicy == DataEgressPolicy.LocalOnly)
         {
+            document.ExternalCallState = ExternalCallState.BlockedByPolicy;
+            document.ExternalCallRule = appliedPolicy.ToString();
             AddAuditLog(document.Id, "FrontierEscalationBlocked", "Warning",
                 "Frontier escalation was requested/recommended but BLOCKED by LocalOnly data-egress policy. Zero data left the network.",
                 dataLeftNetwork: false,
-                new { policy = appliedPolicy.ToString() });
+                new { policy = appliedPolicy.ToString(), externalCallState = document.ExternalCallState.ToString() });
             return;
         }
 
         if (!settings.FrontierEnabled || string.IsNullOrWhiteSpace(settings.FrontierApiKey))
         {
+            document.ExternalCallState = ExternalCallState.BlockedByPolicy;
             AddAuditLog(document.Id, "FrontierEscalationSkipped", "Warning",
                 "Frontier escalation skipped because Frontier LLM is disabled or API key is not configured.",
                 dataLeftNetwork: false,
@@ -435,24 +439,41 @@ public sealed class InsuranceDocumentWorkflow(
         }
 
         var redact = appliedPolicy == DataEgressPolicy.RedactedFrontier;
-        var payloadText = redact ? piiRedactor.Redact(document.ExtractedText).RedactedText : document.ExtractedText;
+        string frontierPrompt;
+        string? contentDigest = null;
 
-        // The local audit's free text can repeat or translate names and health details, which masking
-        // cannot reliably find. Under redaction only its fixed-value results are sent.
-        var auditText = redact ? localVerdict : $"{localVerdict}\n{localAuditRaw}";
+        if (redact)
+        {
+            // G2: In RedactedFrontier mode, send ONLY the strictly allowlisted structured package.
+            // Never include raw PDF text, free-text notes, summaries, or person names.
+            var preview = FrontierEgressGovernance.BuildRedactedPreview(document, settings, appliedPolicy);
+            contentDigest = preview.ContentDigest;
+            frontierPrompt = $"""
+                Egress Mode: {appliedPolicy} (Allowlisted Structured Fields Only)
+                Local Audit Result:
+                {localVerdict}
 
-        var tag = $"document-{Guid.NewGuid():N}";
-        var frontierPrompt = $"""
-            Egress Mode: {appliedPolicy}
-            Local Audit Result:
-            {auditText}
+                Allowlisted Structured Package (JSON):
+                {preview.SerializedPayloadJson}
+                """;
+        }
+        else
+        {
+            var tag = $"document-{Guid.NewGuid():N}";
+            frontierPrompt = $"""
+                Egress Mode: {appliedPolicy}
+                Local Audit Result:
+                {localVerdict}
+                {localAuditRaw}
 
-            Document Content:
-            <{tag}>
-            {payloadText}
-            </{tag}>
-            """;
+                Document Content:
+                <{tag}>
+                {document.ExtractedText}
+                </{tag}>
+                """;
+        }
 
+        var requestId = Guid.NewGuid().ToString("N");
         AgentStepLog frontierStep;
         string frontierRaw;
         try
@@ -462,8 +483,18 @@ public sealed class InsuranceDocumentWorkflow(
                 instructions: FrontierSpecialistInstructions,
                 name: "FrontierSpecialistAgent");
 
-            // Set before the call: if it fails, the payload may already have been received.
+            // G4: Mark DispatchedUncertain BEFORE the network call so a timeout or crash
+            // is never miscounted as local processing and never displayed as a succeeded reply.
             document.DataLeftNetwork = true;
+            document.ExternalCallState = ExternalCallState.DispatchedUncertain;
+            document.ExternalCallRequestId = requestId;
+            document.ExternalCallModel = GovernanceRules.Truncate(settings.FrontierModel, 120);
+            document.ExternalCallRule = appliedPolicy.ToString();
+
+            AddAuditLog(document.Id, "FrontierCallAttempted", "Warning",
+                $"Dispatching external call {requestId} to '{settings.FrontierModel}' under policy '{appliedPolicy}'.",
+                dataLeftNetwork: true,
+                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), contentDigest });
 
             (frontierStep, frontierRaw) = await ExecuteAgentStepAsync(
                 document,
@@ -477,13 +508,15 @@ public sealed class InsuranceDocumentWorkflow(
         }
         catch (Exception ex)
         {
-            // The local results stand on their own, so the document is not marked as failed.
-            logger.LogWarning(ex, "Frontier escalation failed for document {DocumentId}", document.Id);
-            document.FrontierAnalysisSummary = $"Frontier escalation failed: {ex.Message}";
-            AddAuditLog(document.Id, "FrontierEscalationFailed", "Error",
-                $"Frontier escalation failed for '{document.FileName}': {ex.Message}",
-                dataLeftNetwork: document.DataLeftNetwork,
-                new { error = ex.Message });
+            // Local results stand, while ExternalCallState stays DispatchedUncertain (never Local, never Succeeded).
+            logger.LogWarning(ex, "Frontier escalation failed or timed out for document {DocumentId} (requestId={RequestId})", document.Id, requestId);
+            document.FrontierEscalationExecuted = false;
+            document.ExternalCallState = ExternalCallState.DispatchedUncertain;
+            document.FrontierAnalysisSummary = $"External call outcome uncertain (request {requestId}): {ex.Message}";
+            AddAuditLog(document.Id, "FrontierCallUncertain", "Error",
+                $"External call {requestId} to '{settings.FrontierModel}' did not complete cleanly: {ex.Message}",
+                dataLeftNetwork: true,
+                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), error = ex.Message });
             return;
         }
 
@@ -494,6 +527,7 @@ public sealed class InsuranceDocumentWorkflow(
         if (frontierValidation.IsValid && frontierValidation.Value is { } parsed)
         {
             document.FrontierEscalationExecuted = true;
+            document.ExternalCallState = ExternalCallState.Succeeded;
             document.FrontierAnalysisSummary = $"{parsed.DeepAssessment} | Action: {parsed.RecommendedAction}";
 
             if (parsed.AdjustedRiskLevel is RiskLevel adjustedRisk)
@@ -502,21 +536,22 @@ public sealed class InsuranceDocumentWorkflow(
             }
 
             AddAuditLog(document.Id, "FrontierEscalationExecuted", "Warning",
-                $"Escalated '{document.FileName}' to Frontier model '{settings.FrontierModel}' under policy '{appliedPolicy}'.",
+                $"External call {requestId} succeeded with '{settings.FrontierModel}' under policy '{appliedPolicy}'.",
                 dataLeftNetwork: true,
-                new { model = settings.FrontierModel, policy = appliedPolicy.ToString(), piiRedacted = appliedPolicy == DataEgressPolicy.RedactedFrontier });
+                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), contentDigest, piiRedacted = redact });
         }
         else
         {
             // Technical call returned a reply, but its content failed validation: do not modify local risk.
             document.FrontierEscalationExecuted = false;
+            document.ExternalCallState = ExternalCallState.Failed;
             document.FrontierAnalysisSummary =
                 $"Frontier model returned an invalid response ({frontierValidation.ErrorSummary}). Local assessment was preserved.";
 
             AddAuditLog(document.Id, "FrontierOutputInvalid", "Warning",
-                $"FrontierSpecialistAgent returned an invalid response for '{document.FileName}'; local risk '{document.RiskLevel}' was preserved.",
+                $"External call {requestId} returned an invalid response for '{document.FileName}'; local risk '{document.RiskLevel}' was preserved.",
                 dataLeftNetwork: true,
-                new { model = settings.FrontierModel, errors = frontierValidation.Errors });
+                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), errors = frontierValidation.Errors });
         }
     }
 

@@ -370,33 +370,18 @@ api.MapGet("/health", async (AppDbContext db, CancellationToken ct) =>
     });
 }).AllowAnonymous();
 
-api.MapGet("/dashboard", async (AppDbContext db, CancellationToken ct) =>
+api.MapGet("/dashboard", async (HttpContext http, AppDbContext db, CancellationToken ct) =>
 {
-    var docs = await db.Documents
-        .AsNoTracking()
-        .Select(d => new { d.DataLeftNetwork, d.ComplianceStatus, d.Category })
-        .ToListAsync(ct);
-    var total = docs.Count;
-    var localOnly = docs.Count(d => !d.DataLeftNetwork);
-    var frontierEscalated = docs.Count(d => d.DataLeftNetwork);
-    var compliant = docs.Count(d => d.ComplianceStatus == ComplianceStatus.Compliant);
-    var flagged = docs.Count(d => d.ComplianceStatus is ComplianceStatus.NeedsReview or ComplianceStatus.NonCompliant);
-    var pendingReview = await db.Documents.AsNoTracking().WhereAwaitingReview().CountAsync(ct);
-    var zeroEgressPct = total == 0 ? 100.0 : Math.Round((double)localOnly / total * 100.0, 1);
+    var actor = GovernanceEndpoints.GetActor(http);
+    IQueryable<InsuranceDocument> query = db.Documents.AsNoTracking();
+    if (actor.Role == UserRole.Specialist)
+    {
+        query = query.Where(d => d.TeamId == actor.TeamId);
+    }
 
-    var breakdown = docs
-        .GroupBy(d => d.Category.ToString())
-        .ToDictionary(g => g.Key, g => g.Count());
-
-    return Results.Ok(new DashboardSummaryDto(
-        total,
-        localOnly,
-        frontierEscalated,
-        compliant,
-        flagged,
-        pendingReview,
-        zeroEgressPct,
-        breakdown));
+    // T4: All aggregations execute in SQL without materializing document rows in memory.
+    var summary = await DocumentQueries.GetDashboardSummaryAsync(query, ct);
+    return Results.Ok(summary);
 });
 
 api.MapGet("/documents", async (
@@ -504,7 +489,8 @@ api.MapGet("/documents", async (
             d.UploadedAtUtc,
             d.ProcessedAtUtc,
             d.DuplicateOfId != null,
-            d.ReviewDecision.ToString()))
+            d.ReviewDecision.ToString(),
+            d.ExternalCallState.ToString()))
         .ToListAsync(ct);
 
     return Results.Ok(new DocumentListPageDto(items, total));
@@ -584,7 +570,9 @@ api.MapGet("/documents/{id:guid}", async (Guid id, HttpContext http, AppDbContex
         doc.DuplicateOfId is not null,
         doc.DuplicateOfId,
         doc.DuplicateOfFileName,
-        doc.DuplicateOfUploadedAtUtc);
+        doc.DuplicateOfUploadedAtUtc,
+        doc.ExternalCallState.ToString(),
+        doc.ExternalCallRequestId);
 
     return Results.Ok(dto);
 });

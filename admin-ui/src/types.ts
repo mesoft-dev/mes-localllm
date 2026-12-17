@@ -51,6 +51,7 @@ export interface DocumentListItem {
   processedAtUtc: string | null;
   isDuplicate: boolean;
   reviewDecision: ReviewDecision;
+  externalCallState?: string;
 }
 
 export interface AgentStepLog {
@@ -108,6 +109,8 @@ export interface DocumentDetail {
   duplicateOfId?: string | null;
   duplicateOfFileName?: string | null;
   duplicateOfUploadedAtUtc?: string | null;
+  externalCallState?: string;
+  externalCallRequestId?: string | null;
 }
 
 export interface AuditLogItem {

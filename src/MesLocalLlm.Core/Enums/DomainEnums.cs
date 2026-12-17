@@ -80,3 +80,13 @@ public enum JobStatus
     Completed = 2,
     Failed = 3
 }
+
+/// <summary>Explicit auditable lifecycle of an optional external Frontier LLM call (G4).</summary>
+public enum ExternalCallState
+{
+    None = 0,
+    BlockedByPolicy = 1,
+    DispatchedUncertain = 2,
+    Succeeded = 3,
+    Failed = 4
+}

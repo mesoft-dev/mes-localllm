@@ -31,6 +31,10 @@ public sealed class InsuranceDocument
     public int PiiRedactedCount { get; set; }
     public bool FrontierEscalationRecommended { get; set; }
     public bool FrontierEscalationExecuted { get; set; }
+    public ExternalCallState ExternalCallState { get; set; } = ExternalCallState.None;
+    public string? ExternalCallRequestId { get; set; }
+    public string? ExternalCallModel { get; set; }
+    public string? ExternalCallRule { get; set; }
     public string? FrontierAnalysisSummary { get; set; }
 
     // Scanned pages: read by OCR, or without any text that could be read.

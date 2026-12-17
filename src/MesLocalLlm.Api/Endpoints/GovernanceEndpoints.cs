@@ -15,6 +15,7 @@ namespace MesLocalLlm.Api.Endpoints;
 public sealed record CreateUserRequest(string Username, string Password, string Role, string? TeamId);
 public sealed record LegalHoldRequest(bool Hold, string? Reason);
 public sealed record RetentionRunRequest(bool DryRun = true);
+public sealed record FrontierApprovalRequest(string ContentDigest, string PolicyVersion);
 public sealed record UpdateRetentionPolicyRequest(
     int PdfRetentionDays,
     int ExtractedTextRetentionDays,
@@ -385,6 +386,78 @@ public static class GovernanceEndpoints
                 job.LastError,
                 job.CreatedAtUtc,
                 job.CompletedAtUtc
+            });
+        });
+
+        // G2: Preview strictly allowlisted RedactedFrontier payload with content digest & policy version
+        api.MapGet("/documents/{id:guid}/frontier-preview", async (
+            Guid id,
+            HttpContext http,
+            AppDbContext db,
+            ISettingsService settingsService,
+            CancellationToken ct) =>
+        {
+            var actor = GetActor(http);
+            var doc = await db.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == id, ct);
+            if (doc is null) return Results.NotFound();
+            if (!AccessControlRules.CanReadResource(actor, doc.TeamId)) return Results.Forbid();
+
+            var settings = await settingsService.GetSettingsAsync(ct);
+            var preview = FrontierEgressGovernance.BuildRedactedPreview(doc, settings, DataEgressPolicy.RedactedFrontier);
+
+            return Results.Ok(new
+            {
+                preview.Package,
+                preview.ContentDigest,
+                preview.PolicyVersion,
+                effectivePolicy = preview.EffectivePolicy.ToString(),
+                allowed = preview.EffectivePolicy != DataEgressPolicy.LocalOnly && settings.FrontierEnabled && !string.IsNullOrWhiteSpace(settings.FrontierApiKey)
+            });
+        });
+
+        // G2 + G4: Verify user's digest & policy-version bound approval before external dispatch
+        api.MapPost("/documents/{id:guid}/frontier-escalate", async (
+            Guid id,
+            FrontierApprovalRequest req,
+            HttpContext http,
+            AppDbContext db,
+            ISettingsService settingsService,
+            CancellationToken ct) =>
+        {
+            var actor = GetActor(http);
+            var doc = await db.Documents.FirstOrDefaultAsync(d => d.Id == id, ct);
+            if (doc is null) return Results.NotFound();
+            if (!AccessControlRules.CanWriteResource(actor, doc.TeamId)) return Results.Forbid();
+
+            var settings = await settingsService.GetSettingsAsync(ct);
+            var preview = FrontierEgressGovernance.BuildRedactedPreview(doc, settings, DataEgressPolicy.RedactedFrontier);
+            var token = new FrontierApprovalToken(req.ContentDigest, req.PolicyVersion, actor.Username, DateTimeOffset.UtcNow);
+            var check = FrontierEgressGovernance.VerifyBeforeDispatch(preview, settings, token);
+
+            if (!check.Allowed)
+            {
+                return Results.Conflict(new { error = check.DenialReason, currentDigest = preview.ContentDigest, currentPolicyVersion = preview.PolicyVersion });
+            }
+
+            db.AuditLogs.Add(new AuditLog
+            {
+                DocumentId = doc.Id,
+                EventType = "FrontierTransferApproved",
+                Severity = "Warning",
+                Actor = actor.Username,
+                Message = $"'{actor.Username}' approved redacted Frontier transfer (digest={preview.ContentDigest[..12]}..., policy={preview.PolicyVersion}).",
+                DataLeftNetwork = false,
+                MetadataJson = JsonSerializer.Serialize(new { preview.ContentDigest, preview.PolicyVersion, actor = actor.Username }),
+                CreatedAtUtc = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync(ct);
+
+            return Results.Ok(new
+            {
+                approved = true,
+                preview.ContentDigest,
+                preview.PolicyVersion,
+                preview.Package
             });
         });
     }
