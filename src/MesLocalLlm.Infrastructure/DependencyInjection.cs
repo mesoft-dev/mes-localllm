@@ -6,15 +6,65 @@ using MesLocalLlm.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace MesLocalLlm.Infrastructure;
 
 public static class DependencyInjection
 {
-    public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
+    private static readonly HashSet<string> DisallowedNonDevelopmentPasswords = new(StringComparer.OrdinalIgnoreCase)
     {
-        var connectionString = configuration.GetConnectionString("DefaultConnection")
-            ?? "Host=localhost;Port=5432;Database=mes_localllm;Username=mesoft;Password=mesoft_local_dev_password";
+        "mesoft_local_dev_password",
+        "CHANGE_ME_STRONG_PASSWORD",
+        "change_me",
+        "changeme",
+        "password",
+        "postgres",
+        "replace_me",
+        "your_password_here"
+    };
+
+    public static IServiceCollection AddInfrastructure(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        bool isDevelopment = false)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        var connectionString = configuration.GetConnectionString("DefaultConnection");
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            throw new InvalidOperationException(
+                "Database connection string 'ConnectionStrings:DefaultConnection' is required. " +
+                "Configure it via the 'ConnectionStrings__DefaultConnection' environment variable, user secrets, or appsettings.Development.json.");
+        }
+
+        NpgsqlConnectionStringBuilder csb;
+        try
+        {
+            csb = new NpgsqlConnectionStringBuilder(connectionString);
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException)
+        {
+            throw new InvalidOperationException(
+                "Database connection string 'ConnectionStrings:DefaultConnection' is invalid.", ex);
+        }
+
+        if (!isDevelopment)
+        {
+            if (string.IsNullOrWhiteSpace(csb.Password))
+            {
+                throw new InvalidOperationException(
+                    "Database connection string 'ConnectionStrings:DefaultConnection' must specify a non-empty Password in non-Development environments.");
+            }
+
+            if (DisallowedNonDevelopmentPasswords.Contains(csb.Password.Trim()))
+            {
+                throw new InvalidOperationException(
+                    "Database connection string 'ConnectionStrings:DefaultConnection' cannot use a default or placeholder password in non-Development environments.");
+            }
+        }
 
         services.AddDbContext<AppDbContext>(options =>
             options.UseNpgsql(connectionString));

@@ -5,10 +5,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-mesoft}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mesoft_local_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-mes_localllm}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -22,7 +22,7 @@ services:
     container_name: mes-localllm-ollama
     restart: unless-stopped
     ports:
-      - "11434:11434"
+      - "${BIND_ADDRESS:-127.0.0.1}:11434:11434"
     volumes:
       - ollama_data:/root/.ollama
     # Uncomment for NVIDIA GPU passthrough:

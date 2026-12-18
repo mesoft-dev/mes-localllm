@@ -25,7 +25,7 @@ using ContentDispositionHeaderValue = Microsoft.Net.Http.Headers.ContentDisposit
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddInfrastructure(builder.Configuration, builder.Environment.IsDevelopment());
 builder.Services.AddInsuranceAgents();
 builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddHostedService<DocumentProcessingWorker>();
