@@ -12,6 +12,7 @@ import {
   History
 } from 'lucide-react';
 import { api } from '../api';
+import { StatusBanner } from './StatusBanner';
 import type {
   CaseDetail,
   CaseFieldEvidenceItem,
@@ -29,6 +30,7 @@ export function CasesWorkspace({ onError }: Props) {
   const [scenarios, setScenarios] = useState<ScenarioSummary[]>([]);
   const [cases, setCases] = useState<CaseListItem[]>([]);
   const [selectedCase, setSelectedCase] = useState<CaseDetail | null>(null);
+  const [caseUpdateSeq, setCaseUpdateSeq] = useState(0);
   const [newScenarioId, setNewScenarioId] = useState('');
   const [newTitle, setNewTitle] = useState('');
   const [busy, setBusy] = useState(false);
@@ -70,6 +72,11 @@ export function CasesWorkspace({ onError }: Props) {
     );
   }, [scenarios, selectedCase]);
 
+  const updateSelectedCase = (detail: CaseDetail) => {
+    setSelectedCase(detail);
+    setCaseUpdateSeq((seq) => seq + 1);
+  };
+
   const handleCreateCase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newScenarioId) return;
@@ -77,7 +84,7 @@ export function CasesWorkspace({ onError }: Props) {
     try {
       const created = await api.createCase(newScenarioId, newTitle.trim() || undefined);
       setNewTitle('');
-      setSelectedCase(created);
+      updateSelectedCase(created);
       setFocusedEvidence(null);
       await loadWorkspace();
     } catch (err) {
@@ -91,7 +98,7 @@ export function CasesWorkspace({ onError }: Props) {
     setBusy(true);
     try {
       const detail = await api.getCase(id);
-      setSelectedCase(detail);
+      updateSelectedCase(detail);
       setFocusedEvidence(null);
       setEditingEvidence(null);
       setReviewNote('');
@@ -107,7 +114,7 @@ export function CasesWorkspace({ onError }: Props) {
     setBusy(true);
     try {
       const updated = await api.attachCaseDocument(selectedCase.id, role, file);
-      setSelectedCase(updated);
+      updateSelectedCase(updated);
       await loadWorkspace();
     } catch (err) {
       onError(err, 'Could not attach document.');
@@ -121,7 +128,7 @@ export function CasesWorkspace({ onError }: Props) {
     setBusy(true);
     try {
       const updated = await api.analyzeCase(selectedCase.id);
-      setSelectedCase(updated);
+      updateSelectedCase(updated);
       await loadWorkspace();
     } catch (err) {
       onError(err, 'Case analysis failed.');
@@ -353,9 +360,13 @@ export function CasesWorkspace({ onError }: Props) {
               </div>
 
               {selectedCase.processingError && (
-                <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                  Processing error: {selectedCase.processingError}
-                </div>
+                <StatusBanner
+                  variant="error"
+                  message={`Processing error: ${selectedCase.processingError}`}
+                  announcementKey={`${selectedCase.id}:${caseUpdateSeq}`}
+                  showIcon={false}
+                  className="p-3 text-xs"
+                />
               )}
 
               {/* Role-based Document Attachment (Schema-Driven) */}

@@ -6,7 +6,6 @@ import {
   Settings,
   UploadCloud,
   RefreshCw,
-  AlertTriangle,
   Globe,
   CheckCircle2,
   Lock,
@@ -30,8 +29,11 @@ import { DocumentDetailDialog } from './components/DocumentDetailDialog';
 import { LoginScreen } from './components/LoginScreen';
 import { AccountSection } from './components/AccountSection';
 import { CasesWorkspace } from './components/CasesWorkspace';
+import { LiveAnnouncerProvider, useLiveAnnouncer } from './components/LiveAnnouncer';
+import { StatusBanner } from './components/StatusBanner';
 import { EMPTY_FILTERS, reviewDecisionLabel, statusOrVerdictLabel } from './documentFilters';
 import { createLatestOnly } from './latestOnly';
+import { formatDocumentResultsAnnouncement } from './liveAnnouncerQueue';
 
 type Tab = 'cases' | 'documents' | 'logs' | 'settings';
 
@@ -72,11 +74,13 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const uploadIdempotencyKey = useRef<string | null>(null);
   const [uploadPolicy, setUploadPolicy] = useState<DataEgressPolicy>('LocalOnly');
   const [requestFrontier, setRequestFrontier] = useState(false);
+  const { announce } = useLiveAnnouncer();
+  const bannerSeqRef = useRef(0);
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; key: number } | null>(null);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; key: number } | null>(null);
   const [uploadSeconds, setUploadSeconds] = useState(0);
   const [settingsDirty, setSettingsDirty] = useState(false);
   // Refs so that loadAll sees the current values without being recreated.
@@ -98,14 +102,27 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const [frontierApiKey, setFrontierApiKey] = useState('');
   const [defaultPolicy, setDefaultPolicy] = useState<DataEgressPolicy>('LocalOnly');
 
-  // An ended session sends the person back to the sign-in screen; anything else is shown as an error.
-  const fail = useCallback((err: unknown, fallback: string) => {
-    if (err instanceof ApiError && err.status === 401) {
-      onSignedOutRef.current();
-      return;
-    }
-    setError(err instanceof Error ? err.message : fallback);
+  const showError = useCallback((text: string) => {
+    bannerSeqRef.current += 1;
+    setError({ text, key: bannerSeqRef.current });
   }, []);
+
+  const showNotice = useCallback((text: string) => {
+    bannerSeqRef.current += 1;
+    setNotice({ text, key: bannerSeqRef.current });
+  }, []);
+
+  // An ended session sends the person back to the sign-in screen; anything else is shown as an error.
+  const fail = useCallback(
+    (err: unknown, fallback: string) => {
+      if (err instanceof ApiError && err.status === 401) {
+        onSignedOutRef.current();
+        return;
+      }
+      showError(err instanceof Error ? err.message : fallback);
+    },
+    [showError]
+  );
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -172,13 +189,15 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
           setDocTotal(page.total);
           shownRef.current = page.items.length;
           shownFiltersRef.current = filters;
+          const hasActiveFilters = Object.values(filters).some((v) => v.trim() !== '');
+          announce(formatDocumentResultsAnnouncement(page.items.length, page.total, hasActiveFilters), 'polite');
         })
         .catch((err) => {
           if (isCurrent()) fail(err, 'Search failed');
         });
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [filters, fail]);
+  }, [filters, fail, announce]);
 
   const loadMore = async () => {
     // One page at a time: two requests from the same offset would add the same page twice.
@@ -235,7 +254,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     if (!uploadFile) return;
     // The server refuses larger requests, sometimes by dropping the connection, so check here first.
     if (uploadFile.size > 29_900_000) {
-      setError('The file is too large. The limit is 30 MB.');
+      showError('The file is too large. The limit is 30 MB.');
       return;
     }
     setUploading(true);
@@ -251,13 +270,13 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
       if (fileInput.current) fileInput.current.value = '';
       await loadAll();
       if (askCloud && result.status !== 'Failed' && !result.frontierEscalationExecuted) {
-        setNotice(
+        showNotice(
           'Cloud analysis did not complete. The local results are shown. Check Audit & Egress Logs to see why, and whether data was sent.'
         );
       }
       // Set after loadAll, which clears the error banner.
       if (result.status === 'Failed') {
-        setError(result.summary ?? 'Processing failed.');
+        showError(result.summary ?? 'Processing failed.');
       }
     } catch (err) {
       fail(err, 'Upload failed');
@@ -292,7 +311,9 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
       setSettings(updated);
       setFrontierApiKey('');
       markSettingsDirty(false);
-      setSettingsSavedMsg('Settings persisted to PostgreSQL and logged in audit trail.');
+      const savedMessage = 'Settings persisted to PostgreSQL and logged in audit trail.';
+      setSettingsSavedMsg(savedMessage);
+      announce(savedMessage, 'polite');
       await loadAll();
     } catch (err) {
       fail(err, 'Failed to save settings');
@@ -387,19 +408,9 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-6 py-6">
-        {error && (
-          <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-            <span>{error}</span>
-          </div>
-        )}
+        {error && <StatusBanner variant="error" message={error.text} announcementKey={error.key} />}
 
-        {notice && (
-          <div role="status" className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-            <span>{notice}</span>
-          </div>
-        )}
+        {notice && <StatusBanner variant="notice" message={notice.text} announcementKey={notice.key} />}
 
         {/* KPI Cards */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1010,7 +1021,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   );
 }
 
-export default function App() {
+function AppContent() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -1047,7 +1058,15 @@ export default function App() {
   }
 
   if (!auth) {
-    return <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">Loading…</div>;
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400"
+      >
+        Loading…
+      </div>
+    );
   }
 
   if (!auth.authenticated) {
@@ -1064,5 +1083,13 @@ export default function App() {
       username={auth.username ?? ''}
       onSignedOut={() => setAuth({ authenticated: false, username: null, setupRequired: false })}
     />
+  );
+}
+
+export default function App() {
+  return (
+    <LiveAnnouncerProvider>
+      <AppContent />
+    </LiveAnnouncerProvider>
   );
 }
