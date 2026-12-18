@@ -4,6 +4,7 @@ using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
 using MesLocalLlm.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace MesLocalLlm.Infrastructure.Services;
 
@@ -32,9 +33,14 @@ public interface IDocumentJobQueueService
 /// Reclaims expired leases on worker restart while guaranteeing single-result idempotency
 /// and refusing to auto-retry jobs that already dispatched an external Frontier call (G4).
 /// </summary>
-public sealed class DocumentJobQueueService(AppDbContext db) : IDocumentJobQueueService
+public sealed class DocumentJobQueueService(
+    AppDbContext db,
+    IPdfTextExtractor? pdfExtractor = null,
+    IOcrService? ocrService = null,
+    ILogger<DocumentJobQueueService>? logger = null) : IDocumentJobQueueService
 {
     private static readonly SemaphoreSlim ClaimGate = new(1, 1);
+    private static readonly TimeSpan StageLeaseRenewal = TimeSpan.FromMinutes(5);
 
     public async Task<DocumentProcessingJob> EnqueueAsync(
         Guid documentId,
@@ -160,7 +166,90 @@ public sealed class DocumentJobQueueService(AppDbContext db) : IDocumentJobQueue
             doc.AgentSteps.Clear();
         }
 
-        job.Stage = "LocalAnalysis";
+        // Deferred extraction & OCR for asynchronously enqueued PDFs (skips if already extracted on an earlier attempt).
+        if (doc.PageCount == 0 && string.IsNullOrEmpty(doc.ExtractedText))
+        {
+            doc.Status = ProcessingStatus.Processing;
+            AdvanceStage(job, "TextExtraction");
+            await db.SaveChangesAsync(cancellationToken);
+
+            var fileBytes = await db.DocumentFiles
+                .AsNoTracking()
+                .Where(f => f.DocumentId == doc.Id)
+                .Select(f => f.Content)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (fileBytes is null || fileBytes.Length == 0)
+            {
+                return await FailPermanentlyAsync(
+                    doc,
+                    job,
+                    "The uploaded PDF file could not be found for text extraction.",
+                    cancellationToken);
+            }
+
+            var extractor = pdfExtractor ?? new PdfPigTextExtractor();
+            PdfExtractionResult extracted;
+            try
+            {
+                using var ms = new MemoryStream(fileBytes, writable: false);
+                extracted = await Task.Run(() => extractor.Extract(ms), cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Background PDF extraction failed for document {DocumentId}.", doc.Id);
+                return await FailPermanentlyAsync(
+                    doc,
+                    job,
+                    $"The file could not be read as a PDF: {ex.Message}",
+                    cancellationToken);
+            }
+
+            var text = extracted.Text;
+            var pages = extracted.PageTexts ?? [];
+            var blankPages = extracted.ScannedPages();
+            var ocrPages = 0;
+
+            if (blankPages.Count > 0 && ocrService?.IsAvailable == true)
+            {
+                AdvanceStage(job, "Ocr");
+                await db.SaveChangesAsync(cancellationToken);
+
+                try
+                {
+                    var read = await ocrService.RecognizeAsync(fileBytes, blankPages, cancellationToken);
+                    if (read.Count > 0)
+                    {
+                        var merged = pages.ToList();
+                        foreach (var (page, pageText) in read)
+                        {
+                            if (page >= 1 && page <= merged.Count)
+                            {
+                                merged[page - 1] = pageText;
+                            }
+                        }
+
+                        text = PdfExtractionResult.JoinPages(merged);
+                        ocrPages = read.Count;
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogWarning(ex, "OCR failed for document {DocumentId}; scanned pages are left unread.", doc.Id);
+                }
+            }
+
+            doc.ExtractedText = text;
+            doc.PageCount = extracted.PageCount;
+            doc.OcrPages = ocrPages;
+            doc.UnreadPages = blankPages.Count - ocrPages;
+        }
+
+        AdvanceStage(job, "LocalAnalysis");
         await db.SaveChangesAsync(cancellationToken);
 
         try
@@ -197,6 +286,36 @@ public sealed class DocumentJobQueueService(AppDbContext db) : IDocumentJobQueue
                 job.LeaseExpiresAtUtc = null;
             }
         }
+
+        await db.SaveChangesAsync(cancellationToken);
+        return job;
+    }
+
+    private static void AdvanceStage(DocumentProcessingJob job, string stage)
+    {
+        job.Stage = stage;
+        if (job.LeaseExpiresAtUtc is not null)
+        {
+            job.LeaseExpiresAtUtc = DateTimeOffset.UtcNow.Add(StageLeaseRenewal);
+        }
+    }
+
+    private async Task<DocumentProcessingJob> FailPermanentlyAsync(
+        InsuranceDocument doc,
+        DocumentProcessingJob job,
+        string errorMessage,
+        CancellationToken cancellationToken)
+    {
+        var truncated = GovernanceRules.Truncate(errorMessage, 1000);
+        doc.Status = ProcessingStatus.Failed;
+        doc.Summary = truncated;
+        doc.ProcessedAtUtc = DateTimeOffset.UtcNow;
+
+        job.Status = JobStatus.Failed;
+        job.Stage = "Failed";
+        job.LastError = truncated;
+        job.CompletedAtUtc = DateTimeOffset.UtcNow;
+        job.LeaseExpiresAtUtc = null;
 
         await db.SaveChangesAsync(cancellationToken);
         return job;

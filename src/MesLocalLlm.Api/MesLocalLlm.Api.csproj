@@ -6,6 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="MesLocalLlm.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\MesLocalLlm.Core\MesLocalLlm.Core.csproj" />
     <ProjectReference Include="..\MesLocalLlm.Infrastructure\MesLocalLlm.Infrastructure.csproj" />
     <ProjectReference Include="..\MesLocalLlm.Agents\MesLocalLlm.Agents.csproj" />
