@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Data.Common;
+using System.Diagnostics;
 using MesLocalLlm.Agents.Clients;
 using MesLocalLlm.Agents.Workflows;
 using MesLocalLlm.Core.Entities;
@@ -5,6 +8,7 @@ using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
 using MesLocalLlm.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -131,6 +135,211 @@ public sealed class PersistentJobQueueTests
         var reclaimed = await queue.TryClaimNextJobAsync("worker-2", TimeSpan.FromMinutes(2), nowUtc: t0);
 
         Assert.Null(reclaimed);
+    }
+
+    [Fact]
+    public async Task TryClaimNextJobAsync_Drains200QueuedJobs_WithSingleRowSqlAndFifoOrder()
+    {
+        using var fixture = new TestDatabase();
+        var t0 = new DateTimeOffset(2026, 12, 17, 10, 0, 0, TimeSpan.Zero);
+        var expectedOrder = new List<DocumentProcessingJob>(200);
+
+        await using (var seedDb = fixture.CreateContext())
+        {
+            var doc = new InsuranceDocument
+            {
+                FileName = "bulk_queue.pdf",
+                Sha256Hash = "bulk-queue-hash",
+                ExtractedText = PolicyText,
+                Status = ProcessingStatus.Queued
+            };
+            seedDb.Documents.Add(doc);
+
+            // Seed 200 eligible queued jobs in reverse timestamp order with deliberate ties every 4th job
+            // to verify SQL-side ORDER BY CreatedAtUtc, Id.
+            for (var i = 199; i >= 0; i--)
+            {
+                var job = new DocumentProcessingJob
+                {
+                    DocumentId = doc.Id,
+                    Status = JobStatus.Queued,
+                    Stage = "Queued",
+                    CreatedAtUtc = t0.AddSeconds(i / 4)
+                };
+                seedDb.ProcessingJobs.Add(job);
+                expectedOrder.Add(job);
+            }
+
+            // Seed ineligible jobs that SQL must skip: exhausted retries, Frontier-dispatched, and unexpired lease.
+            seedDb.ProcessingJobs.Add(new DocumentProcessingJob
+            {
+                DocumentId = doc.Id,
+                Status = JobStatus.Queued,
+                Stage = "Queued",
+                AttemptCount = 3,
+                MaxAttempts = 3,
+                CreatedAtUtc = t0.AddMinutes(-10)
+            });
+            seedDb.ProcessingJobs.Add(new DocumentProcessingJob
+            {
+                DocumentId = doc.Id,
+                Status = JobStatus.Queued,
+                Stage = "Queued",
+                FrontierCallDispatched = true,
+                CreatedAtUtc = t0.AddMinutes(-10)
+            });
+            seedDb.ProcessingJobs.Add(new DocumentProcessingJob
+            {
+                DocumentId = doc.Id,
+                Status = JobStatus.Claimed,
+                Stage = "Claimed",
+                WorkerId = "active-worker",
+                LeaseExpiresAtUtc = t0.AddMinutes(5),
+                AttemptCount = 1,
+                CreatedAtUtc = t0.AddMinutes(-10)
+            });
+
+            await seedDb.SaveChangesAsync();
+        }
+
+        var expectedIds = expectedOrder
+            .OrderBy(j => j.CreatedAtUtc)
+            .ThenBy(j => j.Id)
+            .Select(j => j.Id)
+            .ToList();
+
+        var interceptor = new SelectSqlCaptureInterceptor();
+        var claimedIds = new List<Guid>(200);
+        var claimNow = t0.AddMinutes(1);
+
+        for (var i = 0; i < 200; i++)
+        {
+            await using var db = fixture.CreateContext(interceptor);
+            var queue = new DocumentJobQueueService(db);
+            var claimed = await queue.TryClaimNextJobAsync("worker-scale", TimeSpan.FromMinutes(3), nowUtc: claimNow);
+            Assert.NotNull(claimed);
+            claimedIds.Add(claimed!.Id);
+        }
+
+        // 201st claim must return null because all remaining rows are ineligible.
+        await using (var emptyDb = fixture.CreateContext(interceptor))
+        {
+            var queue = new DocumentJobQueueService(emptyDb);
+            Assert.Null(await queue.TryClaimNextJobAsync("worker-scale", TimeSpan.FromMinutes(3), nowUtc: claimNow));
+        }
+
+        Assert.Equal(expectedIds, claimedIds);
+        Assert.Equal(201, interceptor.SelectCommands.Count);
+        Assert.All(interceptor.SelectCommands, sql =>
+        {
+            Assert.Contains("LIMIT 1", sql, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("AttemptCount", sql, StringComparison.Ordinal);
+            Assert.Contains("FrontierCallDispatched", sql, StringComparison.Ordinal);
+            Assert.Contains("julianday", sql, StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_SignalsWakeupChannelImmediately_AndCoalescesBursts()
+    {
+        using var fixture = new TestDatabase();
+        var signal = new DocumentJobQueueSignal();
+
+        await using var db = fixture.CreateContext();
+        var doc = new InsuranceDocument
+        {
+            FileName = "wakeup_policy.pdf",
+            Sha256Hash = "wakeup-hash",
+            ExtractedText = PolicyText,
+            Status = ProcessingStatus.Queued
+        };
+        db.Documents.Add(doc);
+        await db.SaveChangesAsync();
+
+        var queue = new DocumentJobQueueService(db, signal);
+
+        // Start waiting with the full 1500 ms fallback timeout, then enqueue and verify immediate wakeup.
+        var sw = Stopwatch.StartNew();
+        var waitTask = signal.WaitAsync(TimeSpan.FromMilliseconds(1500));
+        await queue.EnqueueAsync(doc.Id, requestFrontierEscalation: false, overridePolicy: DataEgressPolicy.LocalOnly);
+        var signaled = await waitTask;
+        sw.Stop();
+
+        Assert.True(signaled);
+        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(500), $"Expected immediate wakeup, took {sw.Elapsed.TotalMilliseconds:F1} ms.");
+
+        // Burst of notifications must coalesce into a single buffered wakeup without blocking.
+        for (var i = 0; i < 50; i++)
+        {
+            signal.Notify();
+        }
+
+        Assert.True(await signal.WaitAsync(TimeSpan.FromMilliseconds(200)));
+        Assert.False(await signal.WaitAsync(TimeSpan.FromMilliseconds(50)));
+    }
+
+    [Fact]
+    public async Task ExecuteClaimedJobAsync_SignalsWakeupChannel_OnLocalRetry()
+    {
+        using var fixture = new TestDatabase();
+        var signal = new DocumentJobQueueSignal();
+
+        await using var db = fixture.CreateContext();
+        var doc = new InsuranceDocument
+        {
+            FileName = "retry_policy.pdf",
+            Sha256Hash = "retry-hash",
+            ExtractedText = PolicyText,
+            Status = ProcessingStatus.Queued
+        };
+        db.Documents.Add(doc);
+        await db.SaveChangesAsync();
+
+        var queue = new DocumentJobQueueService(db, signal);
+        await queue.EnqueueAsync(doc.Id, requestFrontierEscalation: false, overridePolicy: DataEgressPolicy.LocalOnly);
+
+        // Drain the initial enqueue wakeup before testing retry wakeup.
+        Assert.True(await signal.WaitAsync(TimeSpan.FromMilliseconds(200)));
+
+        var claimed = await queue.TryClaimNextJobAsync("worker-retry", TimeSpan.FromMinutes(2));
+        Assert.NotNull(claimed);
+
+        var result = await queue.ExecuteClaimedJobAsync(claimed!.Id, new FailingLocalWorkflow());
+        Assert.Equal(JobStatus.Queued, result.Status);
+        Assert.Equal("RetryQueued", result.Stage);
+
+        // Local retry must notify the wakeup signal so idle workers re-claim immediately.
+        Assert.True(await signal.WaitAsync(TimeSpan.FromMilliseconds(200)));
+    }
+
+    private sealed class SelectSqlCaptureInterceptor : DbCommandInterceptor
+    {
+        public ConcurrentQueue<string> SelectCommands { get; } = new();
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("SELECT", StringComparison.OrdinalIgnoreCase) &&
+                command.CommandText.Contains("document_processing_jobs", StringComparison.OrdinalIgnoreCase))
+            {
+                SelectCommands.Enqueue(command.CommandText);
+            }
+
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class FailingLocalWorkflow : IInsuranceAgentWorkflow
+    {
+        public Task<InsuranceDocument> ProcessDocumentAsync(
+            InsuranceDocument document,
+            bool requestFrontierEscalation,
+            DataEgressPolicy? overridePolicy = null,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Simulated transient local LLM failure.");
     }
 
     private static InsuranceDocumentWorkflow CreateWorkflow(
