@@ -696,6 +696,11 @@ api.MapPost("/documents/upload", async (
             UploadedBy: actor.Username),
         ct);
 
+    if (!AccessControlRules.CanReadResource(actor, registration.Document.TeamId))
+    {
+        return Results.Forbid();
+    }
+
     if (registration.IsIdempotentReplay)
     {
         var existing = registration.Document;

@@ -43,8 +43,33 @@ public sealed class PostgresSchemaUpgradeTests
         db.Documents.Add(doc);
         await db.SaveChangesAsync();
 
+        // Simulate legacy global idempotency index and verify SchemaUpgrade drops it cleanly.
+        await db.Database.ExecuteSqlRawAsync(
+            """CREATE UNIQUE INDEX IF NOT EXISTS ux_insurance_documents_idempotency_key ON insurance_documents ("IdempotencyKey") WHERE "IdempotencyKey" IS NOT NULL""");
+
         await SchemaUpgrade.ApplyAsync(db);
 
+        var sharedKey = $"pg-upgrade-key-{Guid.NewGuid():N}";
+        db.Documents.AddRange(
+            new InsuranceDocument
+            {
+                FileName = "team_a.pdf",
+                Sha256Hash = Guid.NewGuid().ToString("N"),
+                TeamId = "team-a",
+                IdempotencyKey = sharedKey,
+                Status = ProcessingStatus.Completed
+            },
+            new InsuranceDocument
+            {
+                FileName = "team_b.pdf",
+                Sha256Hash = Guid.NewGuid().ToString("N"),
+                TeamId = "team-b",
+                IdempotencyKey = sharedKey,
+                Status = ProcessingStatus.Completed
+            });
+        await db.SaveChangesAsync();
+
         Assert.Equal(1, await db.Documents.AsNoTracking().WhereAwaitingReview().CountAsync(d => d.Id == doc.Id));
+        Assert.Equal(2, await db.Documents.AsNoTracking().CountAsync(d => d.IdempotencyKey == sharedKey));
     }
 }

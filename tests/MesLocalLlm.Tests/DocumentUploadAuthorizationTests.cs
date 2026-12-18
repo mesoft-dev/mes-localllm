@@ -176,16 +176,20 @@ public sealed class DocumentUploadAuthorizationTests
         Assert.Equal(docId, replayJson.RootElement.GetProperty("id").GetGuid());
         Assert.True(replayJson.RootElement.GetProperty("idempotentReplay").GetBoolean());
 
-        // Different team Specialist replaying the same key must get 403 Forbidden
+        // Idempotency keys are scoped per team (#30): another team reusing the key gets its own new
+        // document and learns nothing about team-a's.
         using var crossTeamReplay = await UploadPdfAsync(
             defaultTeamClient,
             "/api/documents/upload",
             "other-team.pdf",
             "other-team-content",
             idempotencyKey);
-        Assert.Equal(HttpStatusCode.Forbidden, crossTeamReplay.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, crossTeamReplay.StatusCode);
+        using var crossJson = JsonDocument.Parse(await crossTeamReplay.Content.ReadAsStringAsync());
+        Assert.NotEqual(docId, crossJson.RootElement.GetProperty("id").GetGuid());
 
-        // Admin can read cross-team replay (200 OK)
+        // The Admin (team "default") replays the key inside its own team: it gets the default team's
+        // document from the request above, never team-a's.
         using var adminReplay = await UploadPdfAsync(
             adminClient,
             "/api/documents/upload",
@@ -193,6 +197,15 @@ public sealed class DocumentUploadAuthorizationTests
             "team-a-idem-content",
             idempotencyKey);
         Assert.Equal(HttpStatusCode.OK, adminReplay.StatusCode);
+        using var adminJson = JsonDocument.Parse(await adminReplay.Content.ReadAsStringAsync());
+        Assert.Equal(crossJson.RootElement.GetProperty("id").GetGuid(), adminJson.RootElement.GetProperty("id").GetGuid());
+        Assert.NotEqual(docId, adminJson.RootElement.GetProperty("id").GetGuid());
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var original = await db.Documents.AsNoTracking().SingleAsync(d => d.Id == docId);
+        Assert.Equal("team-a", original.TeamId);
+        Assert.Equal("spec_teama", original.UploadedBy);
     }
 
     [Fact]
@@ -225,14 +238,16 @@ public sealed class DocumentUploadAuthorizationTests
             Assert.Equal("spec_teama", doc.UploadedBy);
         }
 
-        // Cross-team replay on /api/documents/enqueue must return 403 Forbidden
+        // Keys are scoped per team (#30): another team reusing the key queues its own document.
         using var crossTeamReplay = await UploadPdfAsync(
             defaultTeamClient,
             "/api/documents/enqueue",
             "other-queued.pdf",
             "other-queued-content",
             idempotencyKey);
-        Assert.Equal(HttpStatusCode.Forbidden, crossTeamReplay.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, crossTeamReplay.StatusCode);
+        using var crossJson = JsonDocument.Parse(await crossTeamReplay.Content.ReadAsStringAsync());
+        Assert.NotEqual(docId, crossJson.RootElement.GetProperty("documentId").GetGuid());
     }
 
     private static async Task<HttpResponseMessage> UploadPdfAsync(
