@@ -61,7 +61,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => x.ComplianceStatus);
             entity.HasIndex(x => x.PolicyNumber);
             entity.HasIndex(x => x.Sha256Hash);
-            entity.HasIndex(x => x.IdempotencyKey)
+            entity.HasIndex(x => new { x.TeamId, x.IdempotencyKey })
                 .IsUnique()
                 .HasFilter("\"IdempotencyKey\" IS NOT NULL");
         });

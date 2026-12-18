@@ -191,12 +191,18 @@ public static class CaseEndpoints
             ILoggerFactory loggerFactory,
             CancellationToken ct) =>
         {
+            var actor = GovernanceEndpoints.GetActor(http);
             var reviewCase = await db.Cases
                 .Include(c => c.Documents)
                 .FirstOrDefaultAsync(c => c.Id == id, ct);
             if (reviewCase is null)
             {
                 return Results.NotFound(new { error = "Case not found." });
+            }
+
+            if (!AccessControlRules.CanWriteResource(actor, reviewCase.TeamId))
+            {
+                return Results.Forbid();
             }
 
             var scenario = registry.GetScenario(reviewCase.ScenarioId, reviewCase.ScenarioVersion);
@@ -291,8 +297,15 @@ public static class CaseEndpoints
                     OcrPages: ocrPages,
                     UnreadPages: blankPages.Count - ocrPages,
                     PdfBytes: bytes,
-                    IdempotencyKey: idempotencyKey),
+                    IdempotencyKey: idempotencyKey,
+                    TeamId: actor.TeamId,
+                    UploadedBy: actor.Username),
                 ct);
+
+            if (!AccessControlRules.CanReadResource(actor, registration.Document.TeamId))
+            {
+                return Results.Forbid();
+            }
 
             var doc = await db.Documents.FirstAsync(d => d.Id == registration.Document.Id, ct);
             doc.ScenarioId = $"{scenario.Id}.{scenario.Version}";
@@ -309,13 +322,12 @@ public static class CaseEndpoints
             };
             db.CaseDocuments.Add(caseDoc);
 
-            var actor = http.User.Identity?.Name;
             db.AuditLogs.Add(new AuditLog
             {
                 DocumentId = doc.Id,
                 EventType = "CaseDocumentAttached",
                 Severity = "Info",
-                Actor = GovernanceRules.Truncate(actor, 64),
+                Actor = GovernanceRules.Truncate(actor.Username, 64),
                 Message = GovernanceRules.Truncate($"Attached '{doc.FileName}' as '{roleDef.Id}' to case '{reviewCase.Title}'.", 1000)!,
                 DataLeftNetwork = false,
                 MetadataJson = JsonSerializer.Serialize(new { caseId = reviewCase.Id, documentId = doc.Id, role = roleDef.Id }),
