@@ -340,6 +340,267 @@ public sealed class ScenarioRuleEngineTests
         Assert.Equal(pdfBytes, file.Content);
     }
 
+    [Fact]
+    public void GroupedSumEquals_UsesHeaderFallbacks_SkipsHeaderOnlyRows_AndDeduplicatesIdenticalReceipts()
+    {
+        var registry = LoadRepoRegistry();
+        var s3 = registry.GetScenario("logistics.delivery", "v1")!;
+        var caseId = Guid.NewGuid();
+        var dispatchDocId = Guid.NewGuid();
+        var receiptDoc1Id = Guid.NewGuid();
+        var receiptDoc1CopyId = Guid.NewGuid();
+        var receiptDoc2Id = Guid.NewGuid();
+
+        var headerShipmentDispatch = new CaseFieldEvidence
+        {
+            CaseId = caseId, DocumentId = dispatchDocId, Role = "dispatch_note",
+            FieldKey = "shipment_no", RowIndex = null, RawValue = "SHP-100", NormalizedText = "SHP-100"
+        };
+        var dispatchItem1 = new CaseFieldEvidence
+        {
+            CaseId = caseId, DocumentId = dispatchDocId, Role = "dispatch_note",
+            FieldKey = "item_code", RowIndex = 1, RawValue = "SKU-A", NormalizedText = "SKU-A"
+        };
+        var dispatchQty1 = new CaseFieldEvidence
+        {
+            CaseId = caseId, DocumentId = dispatchDocId, Role = "dispatch_note",
+            FieldKey = "expected_quantity", RowIndex = 1, RawValue = "100", NormalizedNumber = 100m, Unit = "adet"
+        };
+
+        var evidences = new List<CaseFieldEvidence>
+        {
+            // Dispatch note header (RowIndex = null) + positive row 1; header-only row 0 must be skipped.
+            headerShipmentDispatch,
+            dispatchItem1,
+            dispatchQty1,
+
+            // Receipt 1 (RCP-1): 40 adet, shipment_no and receipt_no only in header (RowIndex = null).
+            new() { CaseId = caseId, DocumentId = receiptDoc1Id, Role = "delivery_receipt", FieldKey = "shipment_no", RowIndex = null, RawValue = "shp-100", NormalizedText = "shp-100" },
+            new() { CaseId = caseId, DocumentId = receiptDoc1Id, Role = "delivery_receipt", FieldKey = "receipt_no", RowIndex = null, RawValue = "RCP-1", NormalizedText = "RCP-1" },
+            new() { CaseId = caseId, DocumentId = receiptDoc1Id, Role = "delivery_receipt", FieldKey = "item_code", RowIndex = 1, RawValue = "sku-a", NormalizedText = "sku-a" },
+            new() { CaseId = caseId, DocumentId = receiptDoc1Id, Role = "delivery_receipt", FieldKey = "delivered_quantity", RowIndex = 1, RawValue = "40", NormalizedNumber = 40m, Unit = "ADET" },
+
+            // Duplicate copy of RCP-1 with same quantity (40 adet): must NOT be double-counted.
+            new() { CaseId = caseId, DocumentId = receiptDoc1CopyId, Role = "delivery_receipt", FieldKey = "shipment_no", RowIndex = null, RawValue = "SHP-100", NormalizedText = "SHP-100" },
+            new() { CaseId = caseId, DocumentId = receiptDoc1CopyId, Role = "delivery_receipt", FieldKey = "receipt_no", RowIndex = null, RawValue = "rcp-1", NormalizedText = "rcp-1" },
+            new() { CaseId = caseId, DocumentId = receiptDoc1CopyId, Role = "delivery_receipt", FieldKey = "item_code", RowIndex = 1, RawValue = "SKU-A", NormalizedText = "SKU-A" },
+            new() { CaseId = caseId, DocumentId = receiptDoc1CopyId, Role = "delivery_receipt", FieldKey = "delivered_quantity", RowIndex = 1, RawValue = "40", NormalizedNumber = 40m, Unit = "adet" },
+
+            // Receipt 2 (RCP-2): 60 adet -> total 40 + 60 = 100 adet == expected 100 adet.
+            new() { CaseId = caseId, DocumentId = receiptDoc2Id, Role = "delivery_receipt", FieldKey = "shipment_no", RowIndex = null, RawValue = "SHP-100", NormalizedText = "SHP-100" },
+            new() { CaseId = caseId, DocumentId = receiptDoc2Id, Role = "delivery_receipt", FieldKey = "receipt_no", RowIndex = null, RawValue = "RCP-2", NormalizedText = "RCP-2" },
+            new() { CaseId = caseId, DocumentId = receiptDoc2Id, Role = "delivery_receipt", FieldKey = "item_code", RowIndex = 1, RawValue = "SKU-A", NormalizedText = "SKU-A" },
+            new() { CaseId = caseId, DocumentId = receiptDoc2Id, Role = "delivery_receipt", FieldKey = "delivered_quantity", RowIndex = 1, RawValue = "60", NormalizedNumber = 60m, Unit = "adet" }
+        };
+
+        var results = ScenarioRuleEngine.Evaluate(caseId, s3, evidences);
+
+        // Header-only row was skipped, so only 1 reconciliation result is produced.
+        var result = Assert.Single(results);
+        Assert.Equal(RuleOutcome.Pass, result.Outcome);
+        Assert.Equal(1, result.RowIndex);
+        Assert.Equal(0m, result.Difference);
+        Assert.Equal("adet", result.Unit);
+        Assert.Contains(headerShipmentDispatch.Id.ToString(), result.EvidenceIdsJson);
+        Assert.Contains(dispatchItem1.Id.ToString(), result.EvidenceIdsJson);
+        Assert.Contains(dispatchQty1.Id.ToString(), result.EvidenceIdsJson);
+    }
+
+    [Fact]
+    public void GroupedSumEquals_ConflictingDuplicateReceipts_ProducesUnknown()
+    {
+        var registry = LoadRepoRegistry();
+        var s3 = registry.GetScenario("logistics.delivery", "v1")!;
+        var caseId = Guid.NewGuid();
+        var dispatchDocId = Guid.NewGuid();
+        var receiptDocA = Guid.NewGuid();
+        var receiptDocB = Guid.NewGuid();
+
+        var evidences = new List<CaseFieldEvidence>
+        {
+            new() { CaseId = caseId, DocumentId = dispatchDocId, Role = "dispatch_note", FieldKey = "shipment_no", RowIndex = 1, RawValue = "SHP-200", NormalizedText = "SHP-200" },
+            new() { CaseId = caseId, DocumentId = dispatchDocId, Role = "dispatch_note", FieldKey = "item_code", RowIndex = 1, RawValue = "SKU-B", NormalizedText = "SKU-B" },
+            new() { CaseId = caseId, DocumentId = dispatchDocId, Role = "dispatch_note", FieldKey = "expected_quantity", RowIndex = 1, RawValue = "50", NormalizedNumber = 50m, Unit = "koli" },
+
+            // Two versions of RCP-9 with conflicting quantities (20 vs 30).
+            new() { CaseId = caseId, DocumentId = receiptDocA, Role = "delivery_receipt", FieldKey = "shipment_no", RowIndex = 1, RawValue = "SHP-200", NormalizedText = "SHP-200" },
+            new() { CaseId = caseId, DocumentId = receiptDocA, Role = "delivery_receipt", FieldKey = "receipt_no", RowIndex = 1, RawValue = "RCP-9", NormalizedText = "RCP-9" },
+            new() { CaseId = caseId, DocumentId = receiptDocA, Role = "delivery_receipt", FieldKey = "item_code", RowIndex = 1, RawValue = "SKU-B", NormalizedText = "SKU-B" },
+            new() { CaseId = caseId, DocumentId = receiptDocA, Role = "delivery_receipt", FieldKey = "delivered_quantity", RowIndex = 1, RawValue = "20", NormalizedNumber = 20m, Unit = "koli" },
+
+            new() { CaseId = caseId, DocumentId = receiptDocB, Role = "delivery_receipt", FieldKey = "shipment_no", RowIndex = 1, RawValue = "SHP-200", NormalizedText = "SHP-200" },
+            new() { CaseId = caseId, DocumentId = receiptDocB, Role = "delivery_receipt", FieldKey = "receipt_no", RowIndex = 1, RawValue = "rcp-9", NormalizedText = "rcp-9" },
+            new() { CaseId = caseId, DocumentId = receiptDocB, Role = "delivery_receipt", FieldKey = "item_code", RowIndex = 1, RawValue = "SKU-B", NormalizedText = "SKU-B" },
+            new() { CaseId = caseId, DocumentId = receiptDocB, Role = "delivery_receipt", FieldKey = "delivered_quantity", RowIndex = 1, RawValue = "30", NormalizedNumber = 30m, Unit = "koli" }
+        };
+
+        var results = ScenarioRuleEngine.Evaluate(caseId, s3, evidences);
+
+        var result = Assert.Single(results);
+        Assert.Equal(RuleOutcome.Unknown, result.Outcome);
+        Assert.Contains("çelişkili miktarlar", result.Message);
+        Assert.Equal(RuleOutcome.Unknown, ScenarioRuleEngine.ComputeAggregateOutcome(results));
+    }
+
+    [Fact]
+    public void DuplicateEvidences_PreserveFirstMatchOrdering_AcrossSingleFieldRangeAndGroupedRules()
+    {
+        var caseId = Guid.NewGuid();
+        var docId = Guid.NewGuid();
+
+        var scenario = new ScenarioDefinition
+        {
+            Id = "test.firstmatch",
+            Version = "v1",
+            Name = "First Match Ordering",
+            Rules =
+            [
+                new ScenarioRuleDefinition
+                {
+                    Id = "req_field",
+                    Title = "Required Field",
+                    Operation = ScenarioOperations.Required,
+                    Role = "doc",
+                    FieldKey = "code"
+                },
+                new ScenarioRuleDefinition
+                {
+                    Id = "range_rule",
+                    Title = "Range Rule",
+                    Operation = ScenarioOperations.RangeTolerance,
+                    Role = "qc",
+                    RowLabelFieldKey = "label",
+                    NominalFieldKey = "nominal",
+                    ToleranceFieldKey = "tol",
+                    MeasuredFieldKey = "measured",
+                    UnitFieldKey = "unit",
+                    RequireKnownUnit = true
+                },
+                new ScenarioRuleDefinition
+                {
+                    Id = "grouped_rule",
+                    Title = "Grouped Rule",
+                    Operation = ScenarioOperations.GroupedSumEquals,
+                    ExpectedRole = "exp",
+                    ExpectedGroupFieldKey = "grp",
+                    ExpectedItemFieldKey = "item",
+                    ExpectedQuantityFieldKey = "qty",
+                    ExpectedUnitFieldKey = "unit",
+                    ActualRole = "act",
+                    ActualGroupFieldKey = "grp",
+                    ActualItemFieldKey = "item",
+                    ActualQuantityFieldKey = "qty",
+                    ActualUnitFieldKey = "unit"
+                }
+            ]
+        };
+
+        var firstCode = new CaseFieldEvidence { CaseId = caseId, DocumentId = docId, Role = "DOC", FieldKey = "CODE", RawValue = "FIRST-CODE" };
+        var secondCode = new CaseFieldEvidence { CaseId = caseId, DocumentId = docId, Role = "doc", FieldKey = "code", RawValue = "SECOND-CODE" };
+
+        var firstMeasured = new CaseFieldEvidence { CaseId = caseId, DocumentId = docId, Role = "qc", FieldKey = "measured", RowIndex = 1, RawValue = "10,00", NormalizedNumber = 10m };
+        var secondMeasured = new CaseFieldEvidence { CaseId = caseId, DocumentId = docId, Role = "qc", FieldKey = "MEASURED", RowIndex = 1, RawValue = "99,00", NormalizedNumber = 99m };
+
+        var firstHeaderGrp = new CaseFieldEvidence { CaseId = caseId, DocumentId = docId, Role = "exp", FieldKey = "grp", RowIndex = null, RawValue = "G1", NormalizedText = "G1" };
+        var secondHeaderGrp = new CaseFieldEvidence { CaseId = caseId, DocumentId = docId, Role = "exp", FieldKey = "GRP", RowIndex = null, RawValue = "G2", NormalizedText = "G2" };
+
+        var evidences = new List<CaseFieldEvidence>
+        {
+            firstCode,
+            secondCode,
+
+            new() { CaseId = caseId, DocumentId = docId, Role = "qc", FieldKey = "label", RowIndex = 1, RawValue = "Cap" },
+            new() { CaseId = caseId, DocumentId = docId, Role = "qc", FieldKey = "nominal", RowIndex = 1, RawValue = "10,00", NormalizedNumber = 10m },
+            new() { CaseId = caseId, DocumentId = docId, Role = "qc", FieldKey = "tol", RowIndex = 1, RawValue = "0,50", NormalizedNumber = 0.5m },
+            firstMeasured,
+            secondMeasured,
+            new() { CaseId = caseId, DocumentId = docId, Role = "qc", FieldKey = "unit", RowIndex = 1, RawValue = "mm" },
+
+            firstHeaderGrp,
+            secondHeaderGrp,
+            new() { CaseId = caseId, DocumentId = docId, Role = "exp", FieldKey = "item", RowIndex = 1, RawValue = "I1", NormalizedText = "I1" },
+            new() { CaseId = caseId, DocumentId = docId, Role = "exp", FieldKey = "qty", RowIndex = 1, RawValue = "5", NormalizedNumber = 5m, Unit = "adet" },
+            new() { CaseId = caseId, DocumentId = docId, Role = "act", FieldKey = "grp", RowIndex = 1, RawValue = "G1", NormalizedText = "G1" },
+            new() { CaseId = caseId, DocumentId = docId, Role = "act", FieldKey = "item", RowIndex = 1, RawValue = "I1", NormalizedText = "I1" },
+            new() { CaseId = caseId, DocumentId = docId, Role = "act", FieldKey = "qty", RowIndex = 1, RawValue = "5", NormalizedNumber = 5m, Unit = "adet" }
+        };
+
+        var results = ScenarioRuleEngine.Evaluate(caseId, scenario, evidences);
+
+        var reqResult = results.Single(r => r.RuleId == "req_field");
+        Assert.Equal(RuleOutcome.Pass, reqResult.Outcome);
+        Assert.Equal("FIRST-CODE", reqResult.ActualValue);
+        Assert.Contains(firstCode.Id.ToString(), reqResult.EvidenceIdsJson);
+        Assert.DoesNotContain(secondCode.Id.ToString(), reqResult.EvidenceIdsJson);
+
+        var rangeResult = results.Single(r => r.RuleId == "range_rule");
+        Assert.Equal(RuleOutcome.Pass, rangeResult.Outcome);
+        Assert.Equal(0m, rangeResult.Difference);
+        // Both duplicate row evidences remain linked in EvidenceIdsJson in original order.
+        Assert.Contains(firstMeasured.Id.ToString(), rangeResult.EvidenceIdsJson);
+        Assert.Contains(secondMeasured.Id.ToString(), rangeResult.EvidenceIdsJson);
+
+        var groupedResult = results.Single(r => r.RuleId == "grouped_rule");
+        Assert.Equal(RuleOutcome.Pass, groupedResult.Outcome);
+        Assert.Equal("G1 / I1 (adet)", groupedResult.GroupKey);
+        Assert.Contains(firstHeaderGrp.Id.ToString(), groupedResult.EvidenceIdsJson);
+        Assert.DoesNotContain(secondHeaderGrp.Id.ToString(), groupedResult.EvidenceIdsJson);
+    }
+
+    [Fact]
+    public void NullRoleOrFieldKeys_ProduceUnknownWithoutThrowing()
+    {
+        var caseId = Guid.NewGuid();
+        var docId = Guid.NewGuid();
+
+        var scenario = new ScenarioDefinition
+        {
+            Id = "test.nulls",
+            Version = "v1",
+            Name = "Null Guards",
+            Rules =
+            [
+                new ScenarioRuleDefinition
+                {
+                    Id = "req_null",
+                    Title = "Null Role",
+                    Operation = ScenarioOperations.Required,
+                    Role = null,
+                    FieldKey = null
+                },
+                new ScenarioRuleDefinition
+                {
+                    Id = "grouped_null",
+                    Title = "Missing Group",
+                    Operation = ScenarioOperations.GroupedSumEquals,
+                    ExpectedRole = "exp",
+                    ExpectedGroupFieldKey = "grp",
+                    ExpectedItemFieldKey = "item",
+                    ExpectedQuantityFieldKey = "qty",
+                    ExpectedUnitFieldKey = "unit",
+                    ActualRole = "act",
+                    ActualGroupFieldKey = "grp",
+                    ActualItemFieldKey = "item",
+                    ActualQuantityFieldKey = "qty",
+                    ActualUnitFieldKey = "unit"
+                }
+            ]
+        };
+
+        var evidences = new List<CaseFieldEvidence>
+        {
+            new() { CaseId = caseId, DocumentId = docId, Role = null!, FieldKey = null!, RawValue = "ignored" },
+            new() { CaseId = caseId, DocumentId = docId, Role = "exp", FieldKey = "item", RowIndex = 1, RawValue = "I1" },
+            new() { CaseId = caseId, DocumentId = docId, Role = "exp", FieldKey = "qty", RowIndex = 1, RawValue = "5", NormalizedNumber = 5m, Unit = "adet" },
+            new() { CaseId = caseId, DocumentId = docId, Role = "act", FieldKey = "item", RowIndex = 1, RawValue = "I1" },
+            new() { CaseId = caseId, DocumentId = docId, Role = "act", FieldKey = "qty", RowIndex = 1, RawValue = "5", NormalizedNumber = 5m, Unit = "adet" }
+        };
+
+        var results = ScenarioRuleEngine.Evaluate(caseId, scenario, evidences);
+
+        Assert.All(results, r => Assert.Equal(RuleOutcome.Unknown, r.Outcome));
+    }
+
     private static InsuranceDocument CreateDoc(string fileName, string text, string sha) =>
         new()
         {
