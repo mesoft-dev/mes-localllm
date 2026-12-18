@@ -152,23 +152,30 @@ async Task<bool> TryPrepareDatabaseAsync(WebApplication host, DateTimeOffset sta
     try
     {
         await db.Database.EnsureCreatedAsync();
-        await SchemaUpgrade.ApplyAsync(db);
+        var isNpgsql = db.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true;
+        if (isNpgsql)
+        {
+            await SchemaUpgrade.ApplyAsync(db);
+        }
         // Create the settings row now so parallel first requests do not race to insert it.
         await scope.ServiceProvider.GetRequiredService<ISettingsService>().GetSettingsAsync();
         // Only mark orphaned non-queued documents as failed; documents with a persistent job in T1
         // will be reclaimed safely by DocumentProcessingWorker once their lease expires.
-        var queuedDocIds = await db.ProcessingJobs
-            .AsNoTracking()
-            .Where(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Claimed)
-            .Select(j => j.DocumentId)
-            .ToListAsync();
-        await db.Documents
-            .Where(d => (d.Status == ProcessingStatus.Queued || d.Status == ProcessingStatus.Processing)
-                        && d.UploadedAtUtc < startedAt
-                        && !queuedDocIds.Contains(d.Id))
-            .ExecuteUpdateAsync(set => set
-                .SetProperty(d => d.Status, ProcessingStatus.Failed)
-                .SetProperty(d => d.Summary, "Processing was interrupted. Upload the document again."));
+        if (isNpgsql)
+        {
+            var queuedDocIds = await db.ProcessingJobs
+                .AsNoTracking()
+                .Where(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Claimed)
+                .Select(j => j.DocumentId)
+                .ToListAsync();
+            await db.Documents
+                .Where(d => (d.Status == ProcessingStatus.Queued || d.Status == ProcessingStatus.Processing)
+                            && d.UploadedAtUtc < startedAt
+                            && !queuedDocIds.Contains(d.Id))
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(d => d.Status, ProcessingStatus.Failed)
+                    .SetProperty(d => d.Summary, "Processing was interrupted. Upload the document again."));
+        }
         startup.DatabaseReady = true;
         return true;
     }
@@ -415,6 +422,12 @@ api.MapGet("/documents/{id:guid}/file", (Guid id, HttpContext http, AppDbContext
 
 api.MapPost("/documents/{id:guid}/review", async (Guid id, ReviewRequest req, HttpContext http, AppDbContext db, CancellationToken ct) =>
 {
+    var actorCtx = GovernanceEndpoints.GetActor(http);
+    if (actorCtx.Role is not (UserRole.Admin or UserRole.Specialist))
+    {
+        return Results.Forbid();
+    }
+
     if (!Enum.TryParse<ReviewDecision>(req.Decision, true, out var decision) || !Enum.IsDefined(decision))
     {
         return Results.BadRequest(new { error = "Decision must be Approved, Rejected or Pending." });
@@ -432,6 +445,11 @@ api.MapPost("/documents/{id:guid}/review", async (Guid id, ReviewRequest req, Ht
         return Results.NotFound();
     }
 
+    if (!AccessControlRules.CanWriteResource(actorCtx, doc.TeamId))
+    {
+        return Results.Forbid();
+    }
+
     if (doc.Status != ProcessingStatus.Completed)
     {
         return Results.Conflict(new { error = "Only documents that finished processing can be reviewed." });
@@ -446,12 +464,6 @@ api.MapPost("/documents/{id:guid}/review", async (Guid id, ReviewRequest req, Ht
     if (decision == ReviewDecision.Approved && note is null && whyNoteNeeded is not null)
     {
         return Results.BadRequest(new { error = $"Say why the document is approved: {whyNoteNeeded}." });
-    }
-
-    var actorCtx = GovernanceEndpoints.GetActor(http);
-    if (!AccessControlRules.CanWriteResource(actorCtx, doc.TeamId))
-    {
-        return Results.Forbid();
     }
 
     var actor = actorCtx.Username;
