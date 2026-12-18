@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { api } from '../api';
+import { Icon } from './Icon';
 
 interface Props {
   /** True until the first account exists: the person creates it instead of signing in. */
@@ -40,7 +41,7 @@ export function LoginScreen({ setupRequired, onSignedIn }: Props) {
       <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
-            <ShieldCheck className="h-6 w-6" />
+            <Icon icon={ShieldCheck} className="h-6 w-6" />
           </div>
           <div>
             <h1 className="text-lg font-bold text-white">MesGuard Local LLM</h1>
