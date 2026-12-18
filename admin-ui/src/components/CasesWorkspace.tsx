@@ -12,6 +12,7 @@ import {
   History
 } from 'lucide-react';
 import { api } from '../api';
+import { ResponsiveDataTable } from './ResponsiveDataTable';
 import type {
   CaseDetail,
   CaseFieldEvidenceItem,
@@ -234,7 +235,7 @@ export function CasesWorkspace({ onError }: Props) {
       {/* Create Case Bar */}
       <form onSubmit={handleCreateCase} className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
         <div className="flex flex-wrap items-end gap-4">
-          <div className="min-w-[260px] flex-1">
+          <div className="min-w-0 w-full sm:flex-1">
             <label htmlFor="scenario-select" className="block text-xs font-semibold text-slate-300">
               Scenario (Versioned Local Definition)
             </label>
@@ -251,7 +252,7 @@ export function CasesWorkspace({ onError }: Props) {
               ))}
             </select>
           </div>
-          <div className="min-w-[220px] flex-1">
+          <div className="min-w-0 w-full sm:flex-1">
             <label htmlFor="case-title" className="block text-xs font-semibold text-slate-300">
               Case Title (optional)
             </label>
@@ -478,8 +479,7 @@ export function CasesWorkspace({ onError }: Props) {
                     <h3 className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
                       Extracted Table — {role.label}
                     </h3>
-                    <div tabIndex={0} role="region" aria-label={role.label} className="table-wrapper">
-                      <table className="responsive-table text-left text-xs">
+                    <ResponsiveDataTable ariaLabel={`Extracted Table — ${role.label}`} tableClassName="text-left text-xs">
                         <thead className="bg-slate-900 text-slate-400 uppercase">
                           <tr>
                             <th scope="col" className="border-b border-slate-800 px-3 py-2">#</th>
@@ -527,8 +527,7 @@ export function CasesWorkspace({ onError }: Props) {
                             </tr>
                           ))}
                         </tbody>
-                      </table>
-                    </div>
+                    </ResponsiveDataTable>
                   </div>
                 ) : null
               )}
