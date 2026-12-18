@@ -1,6 +1,7 @@
 using MesLocalLlm.Core.Entities;
 using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Infrastructure.Data;
+using MesLocalLlm.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace MesLocalLlm.Tests;
@@ -46,5 +47,73 @@ public sealed class PostgresSchemaUpgradeTests
         await SchemaUpgrade.ApplyAsync(db);
 
         Assert.Equal(1, await db.Documents.AsNoTracking().WhereAwaitingReview().CountAsync(d => d.Id == doc.Id));
+    }
+
+    [Fact]
+    [Trait("Category", "PostgresIntegration")]
+    public async Task RetentionService_DryRunAndPurge_FilterCutoffsInSqlOnRealPostgres()
+    {
+        var connStr = Environment.GetEnvironmentVariable("TEST_POSTGRES_CONNECTION");
+        if (string.IsNullOrWhiteSpace(connStr))
+        {
+            return;
+        }
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql(connStr)
+            .Options;
+
+        await using var db = new AppDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+        await SchemaUpgrade.ApplyAsync(db);
+
+        var now = new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero);
+        var oldDate = now.AddDays(-400);
+
+        var expired = new InsuranceDocument
+        {
+            FileName = $"pg_expired_{Guid.NewGuid():N}.pdf",
+            Sha256Hash = Guid.NewGuid().ToString("N"),
+            ExtractedText = "PG expired text",
+            Status = ProcessingStatus.Completed,
+            UploadedAtUtc = oldDate,
+            LegalHold = false,
+            AgentSteps = [new AgentStepLog { StepOrder = 1, AgentName = "Classifier", ModelName = "local", ExecutedAtUtc = oldDate }]
+        };
+        var held = new InsuranceDocument
+        {
+            FileName = $"pg_held_{Guid.NewGuid():N}.pdf",
+            Sha256Hash = Guid.NewGuid().ToString("N"),
+            ExtractedText = "PG held text",
+            Status = ProcessingStatus.Completed,
+            UploadedAtUtc = oldDate,
+            LegalHold = true,
+            LegalHoldReason = "PG integration hold",
+            AgentSteps = [new AgentStepLog { StepOrder = 1, AgentName = "Classifier", ModelName = "local", ExecutedAtUtc = oldDate }]
+        };
+
+        db.Documents.AddRange(expired, held);
+        db.DocumentFiles.AddRange(
+            new DocumentFile { DocumentId = expired.Id, Content = [0x25, 0x50] },
+            new DocumentFile { DocumentId = held.Id, Content = [0x25, 0x50] });
+        await db.SaveChangesAsync();
+
+        var service = new RetentionService(db);
+        var preview = await service.RunAsync("pg-ci", dryRun: true, asOfUtc: now);
+        Assert.True(preview.ExpiredPdfsCount >= 1);
+        Assert.True(preview.ExpiredExtractedTextsCount >= 1);
+        Assert.True(preview.ExpiredAgentStepsCount >= 1);
+        Assert.True(preview.SkippedLegalHoldCount >= 1);
+
+        var purge = await service.RunAsync("pg-ci", dryRun: false, asOfUtc: now);
+        Assert.True(purge.ExpiredPdfsCount >= 1);
+        Assert.Null(await db.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == expired.Id));
+        Assert.Equal(string.Empty, (await db.Documents.AsNoTracking().FirstAsync(d => d.Id == expired.Id)).ExtractedText);
+        Assert.Equal(0, await db.AgentSteps.AsNoTracking().CountAsync(s => s.InsuranceDocumentId == expired.Id));
+        Assert.Equal(1, await db.DeletionTombstones.AsNoTracking().CountAsync(t => t.DocumentId == expired.Id && t.Scope == "PdfOnly"));
+
+        Assert.NotNull(await db.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == held.Id));
+        Assert.NotEmpty((await db.Documents.AsNoTracking().FirstAsync(d => d.Id == held.Id)).ExtractedText);
+        Assert.Equal(1, await db.AgentSteps.AsNoTracking().CountAsync(s => s.InsuranceDocumentId == held.Id));
     }
 }
