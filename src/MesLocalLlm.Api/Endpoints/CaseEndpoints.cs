@@ -559,28 +559,142 @@ public static class CaseEndpoints
         return (actor, null);
     }
 
-    private static async Task<CaseDetailDto?> BuildCaseDetailAsync(AppDbContext db, Guid id, CancellationToken ct)
+    internal static async Task<CaseDetailDto?> BuildCaseDetailAsync(AppDbContext db, Guid id, CancellationToken ct)
     {
         var reviewCase = await db.Cases
             .AsNoTracking()
-            .Include(c => c.Documents.OrderBy(d => d.DisplayOrder))
-            .ThenInclude(cd => cd.Document)
-            .Include(c => c.FieldEvidences)
-            .Include(c => c.RuleResults)
-            .Include(c => c.FieldRevisions)
-            .FirstOrDefaultAsync(c => c.Id == id, ct);
+            .Where(c => c.Id == id)
+            .Select(c => new
+            {
+                c.Id,
+                c.Title,
+                c.ScenarioId,
+                c.ScenarioVersion,
+                c.ProcessingStatus,
+                c.EvaluationOutcome,
+                c.ReviewDecision,
+                c.ProcessingError,
+                c.AppliedEgressPolicy,
+                c.DataLeftNetwork,
+                c.CreatedBy,
+                c.ReviewedBy,
+                c.ReviewedAtUtc,
+                c.ReviewNote,
+                c.CreatedAtUtc,
+                c.AnalyzedAtUtc
+            })
+            .FirstOrDefaultAsync(ct);
 
         if (reviewCase is null)
         {
             return null;
         }
 
-        var docIds = reviewCase.Documents.Select(d => d.DocumentId).Distinct().ToList();
-        var storedFileIds = (await db.DocumentFiles
+        var documents = await (
+            from cd in db.CaseDocuments.AsNoTracking()
+            where cd.CaseId == id
+            orderby cd.DisplayOrder
+            join doc in db.Documents.AsNoTracking() on cd.DocumentId equals doc.Id into docs
+            from doc in docs.DefaultIfEmpty()
+            select new CaseDocumentDto(
+                cd.Id,
+                cd.DocumentId,
+                cd.Role,
+                doc != null ? doc.FileName : "(missing)",
+                doc != null ? doc.PageCount : 0,
+                doc != null ? doc.OcrPages : 0,
+                doc != null ? doc.UnreadPages : 0,
+                db.DocumentFiles.Any(f => f.DocumentId == cd.DocumentId),
+                cd.AttachedAtUtc))
+            .ToListAsync(ct);
+
+        var fieldEvidences = await db.CaseFieldEvidences
             .AsNoTracking()
-            .Where(f => docIds.Contains(f.DocumentId))
-            .Select(f => f.DocumentId)
-            .ToListAsync(ct)).ToHashSet();
+            .Where(e => e.CaseId == id)
+            .OrderBy(e => e.Role)
+            .ThenBy(e => e.RowIndex ?? 0)
+            .ThenBy(e => e.FieldKey)
+            .Select(e => new CaseFieldEvidenceDto(
+                e.Id,
+                e.DocumentId,
+                e.Role,
+                e.FieldKey,
+                e.RowIndex,
+                e.RowKey,
+                e.RawValue,
+                e.NormalizedText,
+                e.NormalizedNumber,
+                e.Unit,
+                e.Currency,
+                e.PageNumber,
+                e.Quote,
+                e.FromOcr,
+                e.IsOverridden,
+                e.OriginalRawValue,
+                e.OverriddenBy,
+                e.OverriddenAtUtc,
+                e.OverrideReason))
+            .ToListAsync(ct);
+
+        var rawRuleResults = await db.CaseRuleResults
+            .AsNoTracking()
+            .Where(r => r.CaseId == id)
+            .OrderBy(r => r.RuleId)
+            .ThenBy(r => r.RowIndex ?? 0)
+            .Select(r => new
+            {
+                r.Id,
+                r.RuleId,
+                r.RuleTitle,
+                r.ScenarioVersion,
+                r.RowIndex,
+                r.GroupKey,
+                r.Outcome,
+                r.Message,
+                r.ExpectedValue,
+                r.ActualValue,
+                r.Difference,
+                r.Unit,
+                r.EvidenceIdsJson,
+                r.EvaluatedAtUtc
+            })
+            .ToListAsync(ct);
+
+        var ruleResults = rawRuleResults
+            .Select(r => new CaseRuleResultDto(
+                r.Id,
+                r.RuleId,
+                r.RuleTitle,
+                r.ScenarioVersion,
+                r.RowIndex,
+                r.GroupKey,
+                r.Outcome.ToString(),
+                r.Message,
+                r.ExpectedValue,
+                r.ActualValue,
+                r.Difference,
+                r.Unit,
+                ParseGuids(r.EvidenceIdsJson),
+                r.EvaluatedAtUtc))
+            .ToList();
+
+        var fieldRevisions = (await db.CaseFieldRevisions
+            .AsNoTracking()
+            .Where(rev => rev.CaseId == id)
+            .Select(rev => new CaseFieldRevisionDto(
+                rev.Id,
+                rev.FieldEvidenceId,
+                rev.FieldKey,
+                rev.RowIndex,
+                rev.OldRawValue,
+                rev.NewRawValue,
+                rev.Actor,
+                rev.Reason,
+                rev.ScenarioVersion,
+                rev.RevisedAtUtc))
+            .ToListAsync(ct))
+            .OrderByDescending(rev => rev.RevisedAtUtc)
+            .ToList();
 
         return new CaseDetailDto(
             reviewCase.Id,
@@ -599,71 +713,10 @@ public static class CaseEndpoints
             reviewCase.ReviewNote,
             reviewCase.CreatedAtUtc,
             reviewCase.AnalyzedAtUtc,
-            reviewCase.Documents.Select(cd => new CaseDocumentDto(
-                cd.Id,
-                cd.DocumentId,
-                cd.Role,
-                cd.Document?.FileName ?? "(missing)",
-                cd.Document?.PageCount ?? 0,
-                cd.Document?.OcrPages ?? 0,
-                cd.Document?.UnreadPages ?? 0,
-                storedFileIds.Contains(cd.DocumentId),
-                cd.AttachedAtUtc)).ToList(),
-            reviewCase.FieldEvidences
-                .OrderBy(e => e.Role)
-                .ThenBy(e => e.RowIndex ?? 0)
-                .ThenBy(e => e.FieldKey)
-                .Select(e => new CaseFieldEvidenceDto(
-                    e.Id,
-                    e.DocumentId,
-                    e.Role,
-                    e.FieldKey,
-                    e.RowIndex,
-                    e.RowKey,
-                    e.RawValue,
-                    e.NormalizedText,
-                    e.NormalizedNumber,
-                    e.Unit,
-                    e.Currency,
-                    e.PageNumber,
-                    e.Quote,
-                    e.FromOcr,
-                    e.IsOverridden,
-                    e.OriginalRawValue,
-                    e.OverriddenBy,
-                    e.OverriddenAtUtc,
-                    e.OverrideReason)).ToList(),
-            reviewCase.RuleResults
-                .OrderBy(r => r.RuleId)
-                .ThenBy(r => r.RowIndex ?? 0)
-                .Select(r => new CaseRuleResultDto(
-                    r.Id,
-                    r.RuleId,
-                    r.RuleTitle,
-                    r.ScenarioVersion,
-                    r.RowIndex,
-                    r.GroupKey,
-                    r.Outcome.ToString(),
-                    r.Message,
-                    r.ExpectedValue,
-                    r.ActualValue,
-                    r.Difference,
-                    r.Unit,
-                    ParseGuids(r.EvidenceIdsJson),
-                    r.EvaluatedAtUtc)).ToList(),
-            reviewCase.FieldRevisions
-                .OrderByDescending(rev => rev.RevisedAtUtc)
-                .Select(rev => new CaseFieldRevisionDto(
-                rev.Id,
-                rev.FieldEvidenceId,
-                rev.FieldKey,
-                rev.RowIndex,
-                rev.OldRawValue,
-                rev.NewRawValue,
-                rev.Actor,
-                rev.Reason,
-                rev.ScenarioVersion,
-                rev.RevisedAtUtc)).ToList());
+            documents,
+            fieldEvidences,
+            ruleResults,
+            fieldRevisions);
     }
 
     private static IReadOnlyList<Guid> ParseGuids(string json)
