@@ -25,6 +25,7 @@ import type {
   ReviewDecision,
   ScenarioSummary
 } from '../types';
+import { Icon } from './Icon';
 
 interface Props {
   onError: (err: unknown, fallback: string) => void;
@@ -281,21 +282,21 @@ export function CasesWorkspace({ onError, onMutated, refreshToken = 0 }: Props) 
     if (outcome === 'Pass') {
       return (
         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
-          <CheckCircle2 className="h-3.5 w-3.5" /> Pass
+          <Icon icon={CheckCircle2} className="h-3.5 w-3.5" /> Pass
         </span>
       );
     }
     if (outcome === 'Mismatch') {
       return (
         <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-xs font-medium text-rose-300">
-          <AlertTriangle className="h-3.5 w-3.5" /> Mismatch
+          <Icon icon={AlertTriangle} className="h-3.5 w-3.5" /> Mismatch
         </span>
       );
     }
     if (outcome === 'Unknown') {
       return (
         <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-300">
-          <HelpCircle className="h-3.5 w-3.5" /> Unknown
+          <Icon icon={HelpCircle} className="h-3.5 w-3.5" /> Unknown
         </span>
       );
     }
@@ -364,7 +365,7 @@ export function CasesWorkspace({ onError, onMutated, refreshToken = 0 }: Props) 
             disabled={busy || !newScenarioId}
             className="ui-btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
           >
-            <FolderPlus className="h-4 w-4" /> New Case
+            <Icon icon={FolderPlus} className="h-4 w-4" /> New Case
           </button>
         </div>
       </form>
@@ -455,7 +456,7 @@ export function CasesWorkspace({ onError, onMutated, refreshToken = 0 }: Props) 
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300">
-                    <ShieldCheck className="h-3.5 w-3.5" /> {selectedCase.appliedEgressPolicy}
+                    <Icon icon={ShieldCheck} className="h-3.5 w-3.5" /> {selectedCase.appliedEgressPolicy}
                   </span>
                   {outcomeBadge(selectedCase.evaluationOutcome)}
                   <button
@@ -464,7 +465,7 @@ export function CasesWorkspace({ onError, onMutated, refreshToken = 0 }: Props) 
                     onClick={() => void handleAnalyze()}
                     className="ui-btn-info inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
                   >
-                    <Play className="h-3.5 w-3.5" /> Run Local Analysis
+                    <Icon icon={Play} className="h-3.5 w-3.5" /> Run Local Analysis
                   </button>
                 </div>
               </div>
@@ -501,7 +502,7 @@ export function CasesWorkspace({ onError, onMutated, refreshToken = 0 }: Props) 
                             <ul className="mt-2 space-y-1 text-xs text-slate-300">
                               {attached.map((doc) => (
                                 <li key={doc.id} className="flex items-center gap-1.5">
-                                  <FileText className="h-3.5 w-3.5 text-emerald-400" />
+                                  <Icon icon={FileText} className="h-3.5 w-3.5 text-emerald-400" />
                                   <span className="truncate">{doc.fileName}</span>
                                   <span className="ui-text-muted">({doc.pageCount}p)</span>
                                 </li>
@@ -515,7 +516,7 @@ export function CasesWorkspace({ onError, onMutated, refreshToken = 0 }: Props) 
                               onFileSelect={(file) => void handleAttach(role.id, file)}
                               className="mt-2"
                             >
-                              <Upload aria-hidden="true" className="h-3.5 w-3.5" />
+                              <Icon icon={Upload} className="h-3.5 w-3.5" />
                               <span>
                                 Attach PDF<span className="sr-only"> for {role.label}</span>
                               </span>
@@ -633,7 +634,7 @@ export function CasesWorkspace({ onError, onMutated, refreshToken = 0 }: Props) 
                                           onClick={(e) => startEdit(cell, e.currentTarget)}
                                           className={`${COMPACT_TARGET_CLASS} ui-text-muted shrink-0 p-1.5 hover:text-emerald-300`}
                                         >
-                                          <Edit3 className="h-3 w-3" />
+                                          <Icon icon={Edit3} className="h-3 w-3" />
                                         </button>
                                       </div>
                                     ) : (
@@ -674,7 +675,7 @@ export function CasesWorkspace({ onError, onMutated, refreshToken = 0 }: Props) 
                               onClick={(e) => startEdit(ev, e.currentTarget)}
                               className={`${COMPACT_TARGET_CLASS} gap-1 px-1.5 py-1 text-slate-400 hover:text-emerald-300`}
                             >
-                              <Edit3 className="h-3 w-3" /> Edit
+                              <Icon icon={Edit3} className="h-3 w-3" /> Edit
                             </button>
                           </div>
                         </div>
@@ -773,7 +774,7 @@ export function CasesWorkspace({ onError, onMutated, refreshToken = 0 }: Props) 
               {selectedCase.fieldRevisions.length > 0 && (
                 <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs">
                   <h3 className="flex items-center gap-1.5 font-semibold tracking-wider text-slate-400 uppercase">
-                    <History className="h-3.5 w-3.5" /> Field Correction History ({selectedCase.fieldRevisions.length})
+                    <Icon icon={History} className="h-3.5 w-3.5" /> Field Correction History ({selectedCase.fieldRevisions.length})
                   </h3>
                   <ul className="space-y-1.5 text-slate-300">
                     {selectedCase.fieldRevisions.map((rev) => (

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ShieldCheck, Globe, Cpu, AlertTriangle, X, Trash2, ExternalLink } from 'lucide-react';
+import { Icon } from './Icon';
 import { api } from '../api';
 import type { DataEgressPolicy, DocumentDetail, FrontierPreviewResponse, ReviewDecision } from '../types';
 import { FormField } from './FormField';
@@ -184,7 +185,7 @@ export function DocumentDetailDialog({
                 aria-label="Close document details"
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
               >
-                <X className="h-5 w-5" />
+                <Icon icon={X} className="h-5 w-5" />
               </button>
             </form>
           </header>
@@ -320,7 +321,7 @@ export function DocumentDetailDialog({
                     : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
                 }`}
               >
-                {document.dataLeftNetwork ? <Globe className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                <Icon icon={document.dataLeftNetwork ? Globe : ShieldCheck} className="h-3.5 w-3.5" />
                 {!document.dataLeftNetwork
                   ? document.externalCallState === 'BlockedByPolicy'
                     ? '100% Local — External Blocked by Policy'
@@ -354,7 +355,7 @@ export function DocumentDetailDialog({
             {document.findings.length > 0 && (
               <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
                 <h2 className="flex items-center gap-2 text-xs font-semibold tracking-wider text-slate-400 uppercase">
-                  <AlertTriangle className="h-4 w-4 text-amber-400" /> Compliance & Audit Findings
+                  <Icon icon={AlertTriangle} className="h-4 w-4 text-amber-400" /> Compliance & Audit Findings
                 </h2>
                 <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-200">
                   {document.findings.map((finding, idx) => (
@@ -470,7 +471,7 @@ export function DocumentDetailDialog({
                         }
                         className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
                       >
-                        <Globe className="h-3.5 w-3.5" />
+                        <Icon icon={Globe} className="h-3.5 w-3.5" />
                         {busy ? 'Dispatching…' : 'Approve & Send to Frontier'}
                       </button>
                     )}
@@ -507,7 +508,7 @@ export function DocumentDetailDialog({
                       rel="noreferrer"
                       className="ui-btn-outline inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium"
                     >
-                      <ExternalLink className="h-3.5 w-3.5" /> Open in a new tab
+                      <Icon icon={ExternalLink} className="h-3.5 w-3.5" /> Open in a new tab
                     </a>
                   </div>
                   {showPdf && (
@@ -536,7 +537,7 @@ export function DocumentDetailDialog({
                   <div key={step.id} className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 font-medium text-white">
-                        <Cpu className="h-4 w-4 text-sky-400" />
+                        <Icon icon={Cpu} className="h-4 w-4 text-sky-400" />
                         <span>
                           #{step.stepOrder} {step.agentName}
                         </span>
@@ -604,7 +605,7 @@ export function DocumentDetailDialog({
                       onClick={() => void run('delete', () => onDelete(document.id, deleteReason))}
                       className="ui-btn-danger inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
                     >
-                      <Trash2 className="h-3.5 w-3.5" /> Yes, delete it
+                      <Icon icon={Trash2} className="h-3.5 w-3.5" /> Yes, delete it
                     </button>
                     <button
                       ref={keepItBtnRef}
@@ -628,7 +629,7 @@ export function DocumentDetailDialog({
                   onClick={() => setConfirmDelete(true)}
                   className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/10"
                 >
-                  <Trash2 className="h-3.5 w-3.5" /> Delete this document
+                  <Icon icon={Trash2} className="h-3.5 w-3.5" /> Delete this document
                 </button>
               )}
             </section>

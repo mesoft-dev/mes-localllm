@@ -13,6 +13,7 @@ import {
   Search,
   Layers
 } from 'lucide-react';
+import { Icon } from './components/Icon';
 import { ApiError, api } from './api';
 import type {
   AuditLogItem,
@@ -45,10 +46,10 @@ import { formatDocumentResultsAnnouncement } from './liveAnnouncerQueue';
 type Tab = 'cases' | 'documents' | 'logs' | 'settings';
 
 const PRIMARY_TABS: readonly TabItem<Tab>[] = [
-  { id: 'cases', label: 'Cases & Scenarios', icon: <Layers className="h-4 w-4" aria-hidden="true" /> },
-  { id: 'documents', label: 'Documents & Upload', icon: <FileText className="h-4 w-4" aria-hidden="true" /> },
-  { id: 'logs', label: 'Audit & Egress Logs', icon: <Activity className="h-4 w-4" aria-hidden="true" /> },
-  { id: 'settings', label: 'LLM & Privacy Settings', icon: <Settings className="h-4 w-4" aria-hidden="true" /> }
+  { id: 'cases', label: 'Cases & Scenarios', icon: <Icon icon={Layers} className="h-4 w-4" /> },
+  { id: 'documents', label: 'Documents & Upload', icon: <Icon icon={FileText} className="h-4 w-4" /> },
+  { id: 'logs', label: 'Audit & Egress Logs', icon: <Icon icon={Activity} className="h-4 w-4" /> },
+  { id: 'settings', label: 'LLM & Privacy Settings', icon: <Icon icon={Settings} className="h-4 w-4" /> }
 ];
 
 const POLICY_OPTIONS: DataEgressPolicy[] = ['LocalOnly', 'RedactedFrontier', 'AllowFrontier'];
@@ -490,7 +491,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
-            <ShieldCheck className="h-6 w-6" />
+            <Icon icon={ShieldCheck} className="h-6 w-6" />
           </div>
           <div>
             <h1 className="text-lg font-bold tracking-tight text-white">MesGuard Local LLM</h1>
@@ -510,7 +511,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
 
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
-            <Lock className="h-3.5 w-3.5" />
+            <Icon icon={Lock} className="h-3.5 w-3.5" />
             Default Policy: {settings ? normalizePolicy(settings.defaultEgressPolicy) : 'unknown'}
           </span>
           <button
@@ -519,7 +520,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
             disabled={loading}
             className="ui-btn-outline inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <Icon icon={RefreshCw} className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
           <span className="text-xs text-slate-400">
@@ -530,7 +531,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
             onClick={() => void handleSignOut()}
             className="ui-btn-outline inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <Icon icon={LogOut} className="h-3.5 w-3.5" />
             Sign out
           </button>
         </div>
@@ -648,7 +649,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   disabled={!uploadFile || uploading}
                   className="ui-btn-primary inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <UploadCloud className="h-4 w-4" />
+                  <Icon icon={UploadCloud} className="h-4 w-4" />
                   {uploading ? `Analyzing… ${uploadSeconds}s` : 'Analyze PDF'}
                 </button>
               </div>
@@ -674,7 +675,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     Search documents
                   </label>
                   <div className="relative mt-1.5">
-                    <Search className="ui-text-muted pointer-events-none absolute top-2.5 left-3 h-4 w-4" />
+                    <Icon icon={Search} className="ui-text-muted pointer-events-none absolute top-2.5 left-3 h-4 w-4" />
                     <input
                       id="doc-search"
                       ref={docSearchRef}
@@ -864,7 +865,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                                     : 'text-amber-300'
                                 }`}
                               >
-                                <Globe className="h-3.5 w-3.5" />{' '}
+                                <Icon icon={Globe} className="h-3.5 w-3.5" />{' '}
                                 {doc.externalCallState === 'Succeeded' || doc.frontierEscalationExecuted
                                   ? 'Frontier Succeeded'
                                   : doc.externalCallState === 'Failed'
@@ -873,7 +874,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-xs text-emerald-300">
-                                <CheckCircle2 className="h-3.5 w-3.5" />{' '}
+                                <Icon icon={CheckCircle2} className="h-3.5 w-3.5" />{' '}
                                 {doc.externalCallState === 'BlockedByPolicy' ? '100% Local (Blocked)' : '100% Local'}
                               </span>
                             )}
@@ -928,7 +929,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
             </h2>
             {logsRestricted ? (
               <div role="status" className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 px-4 py-4 text-sm text-slate-300">
-                <Lock className="h-4 w-4 shrink-0 text-slate-400" />
+                <Icon icon={Lock} className="h-4 w-4 shrink-0 text-slate-400" />
                 <span>Audit &amp; egress logs are restricted to Admin and Auditor accounts.</span>
               </div>
             ) : (

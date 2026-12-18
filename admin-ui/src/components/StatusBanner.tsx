@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { AlertTriangle } from 'lucide-react';
+import { Icon } from './Icon';
 import { useLiveAnnouncer } from './LiveAnnouncer';
 
 export type StatusBannerVariant = 'error' | 'notice';
@@ -47,7 +48,7 @@ export function StatusBanner({
   return (
     <div className={baseClass}>
       {showIcon && (
-        <AlertTriangle aria-hidden="true" className={`h-4 w-4 shrink-0 ${ICON_CLASSES[variant]}`} />
+        <Icon icon={AlertTriangle} className={`h-4 w-4 shrink-0 ${ICON_CLASSES[variant]}`} />
       )}
       {showIcon ? <span>{message}</span> : message}
     </div>
