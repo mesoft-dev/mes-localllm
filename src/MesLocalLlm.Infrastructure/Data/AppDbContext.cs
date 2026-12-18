@@ -65,6 +65,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => new { x.TeamId, x.IdempotencyKey })
                 .IsUnique()
                 .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(x => new { x.TeamId, x.Category })
+                .HasDatabaseName("ix_insurance_documents_team_category");
+            entity.HasIndex(x => new { x.TeamId, x.DataLeftNetwork, x.ComplianceStatus, x.Status, x.ReviewDecision })
+                .HasDatabaseName("ix_insurance_documents_team_dashboard");
+            entity.HasIndex(x => new { x.Status, x.ReviewDecision })
+                .HasDatabaseName("ix_insurance_documents_status_review");
         });
 
         modelBuilder.Entity<DocumentFile>(entity =>

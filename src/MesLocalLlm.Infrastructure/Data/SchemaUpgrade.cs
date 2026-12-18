@@ -202,7 +202,11 @@ public static class SchemaUpgrade
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallState" varchar(30) NOT NULL DEFAULT 'None'""",
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallRequestId" varchar(64) NULL""",
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallModel" varchar(120) NULL""",
-        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallRule" varchar(120) NULL"""
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallRule" varchar(120) NULL""",
+        // Dashboard aggregation & awaiting-review composite indexes.
+        """CREATE INDEX IF NOT EXISTS ix_insurance_documents_team_category ON insurance_documents ("TeamId", "Category")""",
+        """CREATE INDEX IF NOT EXISTS ix_insurance_documents_team_dashboard ON insurance_documents ("TeamId", "DataLeftNetwork", "ComplianceStatus", "Status", "ReviewDecision")""",
+        """CREATE INDEX IF NOT EXISTS ix_insurance_documents_status_review ON insurance_documents ("Status", "ReviewDecision")"""
     ];
 
     public static async Task ApplyAsync(AppDbContext db, CancellationToken cancellationToken = default)
