@@ -20,6 +20,10 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteReason, setDeleteReason] = useState('');
   const [showPdf, setShowPdf] = useState(false);
+  const deleteTriggerRef = useRef<HTMLButtonElement>(null);
+  const keepItBtnRef = useRef<HTMLButtonElement>(null);
+  const prevConfirmDeleteRef = useRef(false);
+  const prevDocumentIdRef = useRef<string | undefined>(undefined);
 
   // A different document starts with a clean form.
   const documentId = document?.id;
@@ -30,6 +34,29 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
     setDeleteReason('');
     setShowPdf(false);
   }, [documentId]);
+
+  useEffect(() => {
+    const sameDocument = documentId !== undefined && prevDocumentIdRef.current === documentId;
+    const wasConfirming = prevConfirmDeleteRef.current;
+    prevDocumentIdRef.current = documentId;
+
+    if (!sameDocument) {
+      prevConfirmDeleteRef.current = false;
+      return;
+    }
+
+    prevConfirmDeleteRef.current = confirmDelete;
+
+    if (confirmDelete && !wasConfirming) {
+      if (keepItBtnRef.current?.isConnected) {
+        keepItBtnRef.current.focus();
+      }
+    } else if (!confirmDelete && wasConfirming) {
+      if (deleteTriggerRef.current?.isConnected) {
+        deleteTriggerRef.current.focus();
+      }
+    }
+  }, [confirmDelete, documentId]);
 
   const run = async (where: 'review' | 'delete', action: () => Promise<void>) => {
     setBusy(true);
@@ -427,6 +454,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       <Trash2 className="h-3.5 w-3.5" /> Yes, delete it
                     </button>
                     <button
+                      ref={keepItBtnRef}
                       type="button"
                       onClick={() => setConfirmDelete(false)}
                       className="rounded-lg border border-slate-700 px-4 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
@@ -442,6 +470,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                 </div>
               ) : (
                 <button
+                  ref={deleteTriggerRef}
                   type="button"
                   onClick={() => setConfirmDelete(true)}
                   className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/10"

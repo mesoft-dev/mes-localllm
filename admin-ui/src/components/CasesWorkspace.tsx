@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FolderPlus,
   Play,
@@ -35,9 +35,15 @@ export function CasesWorkspace({ onError }: Props) {
 
   // Source PDF & quote viewer state triggered when clicking any finding or evidence row.
   const [focusedEvidence, setFocusedEvidence] = useState<CaseFieldEvidenceItem | null>(null);
+  const previewHeadingRef = useRef<HTMLHeadingElement>(null);
+  const previewTriggerRef = useRef<HTMLElement | null>(null);
+  const prevFocusedEvidenceRef = useRef<CaseFieldEvidenceItem | null>(null);
 
   // Inline field correction state (Ü4).
   const [editingEvidence, setEditingEvidence] = useState<CaseFieldEvidenceItem | null>(null);
+  const editInputRef = useRef<HTMLInputElement>(null);
+  const editTriggerRef = useRef<HTMLElement | null>(null);
+  const prevEditingEvidenceRef = useRef<CaseFieldEvidenceItem | null>(null);
   const [editValue, setEditValue] = useState('');
   const [editUnit, setEditUnit] = useState('');
   const [editCurrency, setEditCurrency] = useState('');
@@ -61,6 +67,40 @@ export function CasesWorkspace({ onError }: Props) {
     void loadWorkspace();
   }, [loadWorkspace]);
 
+  useEffect(() => {
+    const prev = prevFocusedEvidenceRef.current;
+    prevFocusedEvidenceRef.current = focusedEvidence;
+
+    if (focusedEvidence) {
+      if (previewHeadingRef.current?.isConnected) {
+        previewHeadingRef.current.focus();
+      }
+    } else if (prev) {
+      const trigger = previewTriggerRef.current;
+      previewTriggerRef.current = null;
+      if (trigger?.isConnected) {
+        trigger.focus();
+      }
+    }
+  }, [focusedEvidence]);
+
+  useEffect(() => {
+    const prev = prevEditingEvidenceRef.current;
+    prevEditingEvidenceRef.current = editingEvidence;
+
+    if (editingEvidence) {
+      if (editInputRef.current?.isConnected) {
+        editInputRef.current.focus();
+      }
+    } else if (prev) {
+      const trigger = editTriggerRef.current;
+      editTriggerRef.current = null;
+      if (trigger?.isConnected) {
+        trigger.focus();
+      }
+    }
+  }, [editingEvidence]);
+
   const activeScenario = useMemo(() => {
     if (!selectedCase) return null;
     return (
@@ -77,8 +117,11 @@ export function CasesWorkspace({ onError }: Props) {
     try {
       const created = await api.createCase(newScenarioId, newTitle.trim() || undefined);
       setNewTitle('');
+      previewTriggerRef.current = null;
+      editTriggerRef.current = null;
       setSelectedCase(created);
       setFocusedEvidence(null);
+      setEditingEvidence(null);
       await loadWorkspace();
     } catch (err) {
       onError(err, 'Could not create case.');
@@ -91,6 +134,8 @@ export function CasesWorkspace({ onError }: Props) {
     setBusy(true);
     try {
       const detail = await api.getCase(id);
+      previewTriggerRef.current = null;
+      editTriggerRef.current = null;
       setSelectedCase(detail);
       setFocusedEvidence(null);
       setEditingEvidence(null);
@@ -130,12 +175,26 @@ export function CasesWorkspace({ onError }: Props) {
     }
   };
 
-  const startEdit = (ev: CaseFieldEvidenceItem) => {
+  const openSourcePreview = (ev: CaseFieldEvidenceItem, trigger?: HTMLElement | null) => {
+    previewTriggerRef.current =
+      trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setFocusedEvidence(ev);
+    if (focusedEvidence === ev && previewHeadingRef.current?.isConnected) {
+      previewHeadingRef.current.focus();
+    }
+  };
+
+  const startEdit = (ev: CaseFieldEvidenceItem, trigger?: HTMLElement | null) => {
+    editTriggerRef.current =
+      trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setEditingEvidence(ev);
     setEditValue(ev.rawValue ?? '');
     setEditUnit(ev.unit ?? '');
     setEditCurrency(ev.currency ?? '');
     setEditReason('');
+    if (editingEvidence === ev && editInputRef.current?.isConnected) {
+      editInputRef.current.focus();
+    }
   };
 
   const handleSaveCorrection = async (e: React.FormEvent) => {
@@ -174,11 +233,11 @@ export function CasesWorkspace({ onError }: Props) {
     }
   };
 
-  const jumpToRuleSource = (rule: CaseRuleResultItem) => {
+  const jumpToRuleSource = (rule: CaseRuleResultItem, trigger?: HTMLElement | null) => {
     if (!selectedCase) return;
     const match = selectedCase.fieldEvidences.find((e) => rule.evidenceIds.includes(e.id));
     if (match) {
-      setFocusedEvidence(match);
+      openSourcePreview(match, trigger);
     }
   };
 
@@ -420,7 +479,7 @@ export function CasesWorkspace({ onError }: Props) {
                       <button
                         key={rule.id}
                         type="button"
-                        onClick={() => jumpToRuleSource(rule)}
+                        onClick={(e) => jumpToRuleSource(rule, e.currentTarget)}
                         className="w-full rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-left hover:border-sky-500/40"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -447,7 +506,7 @@ export function CasesWorkspace({ onError }: Props) {
               {focusedEvidence && (
                 <div className="space-y-2 rounded-xl border border-sky-500/40 bg-sky-500/5 p-4">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-semibold text-sky-300">
+                    <h3 ref={previewHeadingRef} tabIndex={-1} className="text-xs font-semibold text-sky-300">
                       Source Evidence — {fieldLabel(focusedEvidence.role, focusedEvidence.fieldKey)} (Page {focusedEvidence.pageNumber})
                     </h3>
                     <button
@@ -504,7 +563,7 @@ export function CasesWorkspace({ onError }: Props) {
                                       <div className="flex items-center gap-1.5">
                                         <button
                                           type="button"
-                                          onClick={() => setFocusedEvidence(cell)}
+                                          onClick={(e) => openSourcePreview(cell, e.currentTarget)}
                                           className="underline decoration-slate-600 hover:text-sky-300"
                                         >
                                           {cell.rawValue ?? '—'}
@@ -512,7 +571,7 @@ export function CasesWorkspace({ onError }: Props) {
                                         <button
                                           type="button"
                                           aria-label={`Correct ${col.label} row ${rowIdx}`}
-                                          onClick={() => startEdit(cell)}
+                                          onClick={(e) => startEdit(cell, e.currentTarget)}
                                           className="text-slate-500 hover:text-emerald-300"
                                         >
                                           <Edit3 className="h-3 w-3" />
@@ -547,14 +606,14 @@ export function CasesWorkspace({ onError }: Props) {
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => setFocusedEvidence(ev)}
+                              onClick={(e) => openSourcePreview(ev, e.currentTarget)}
                               className="text-sky-400 hover:underline"
                             >
                               p.{ev.pageNumber}
                             </button>
                             <button
                               type="button"
-                              onClick={() => startEdit(ev)}
+                              onClick={(e) => startEdit(ev, e.currentTarget)}
                               className="inline-flex items-center gap-1 text-slate-400 hover:text-emerald-300"
                             >
                               <Edit3 className="h-3 w-3" /> Edit
@@ -591,6 +650,7 @@ export function CasesWorkspace({ onError }: Props) {
                       <label htmlFor="edit-raw" className="block text-slate-300">New value</label>
                       <input
                         id="edit-raw"
+                        ref={editInputRef}
                         type="text"
                         value={editValue}
                         onChange={(e) => setEditValue(e.target.value)}
