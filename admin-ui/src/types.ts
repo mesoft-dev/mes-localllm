@@ -121,7 +121,7 @@ export interface AuditLogItem {
   actor: string | null;
   message: string;
   dataLeftNetwork: boolean;
-  metadataJson: string;
+  metadataJson?: string | null;
   createdAtUtc: string;
 }
 
