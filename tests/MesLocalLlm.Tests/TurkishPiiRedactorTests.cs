@@ -132,4 +132,127 @@ public sealed class TurkishPiiRedactorTests
         Assert.Equal(input, result.RedactedText);
         Assert.Empty(result.DetectedTypes);
     }
+
+    [Fact]
+    public void Redact_MultiWordName_MatchesFullNameBeforePartsAndPreservesBoundaries()
+    {
+        const string input = """
+            Sigortali Adi Soyadi: Zeynep Kaya
+            Not: Zeynep Kaya basvuru yapti. Kaya ailesi ve Kayalar Sirketi ile Akkaya Mahallesi incelendi.
+            """;
+
+        var result = _redactor.Redact(input);
+
+        Assert.Equal(3, result.RedactedCount);
+        Assert.Equal(["NAME"], result.DetectedTypes);
+        Assert.Equal("""
+            Sigortali Adi Soyadi: [REDACTED_NAME]
+            Not: [REDACTED_NAME] basvuru yapti. [REDACTED_NAME] ailesi ve Kayalar Sirketi ile Akkaya Mahallesi incelendi.
+            """, result.RedactedText);
+    }
+
+    [Fact]
+    public void Redact_PunctuatedNames_MaskedEverywhere()
+    {
+        const string input = """
+            Hasta: Ahmet O’Yilmaz
+            Sigortali: Ali-Veli Demir
+            Ozet: Ahmet O’Yilmaz ve O’Yilmaz soyadli kisi ile Ali-Veli Demir gorustuler.
+            """;
+
+        var result = _redactor.Redact(input);
+
+        Assert.DoesNotContain("O’Yilmaz", result.RedactedText);
+        Assert.DoesNotContain("Ali-Veli", result.RedactedText);
+        Assert.DoesNotContain("Ahmet", result.RedactedText);
+        Assert.DoesNotContain("Demir", result.RedactedText);
+        Assert.Equal(5, result.RedactedCount);
+        Assert.Equal(["NAME"], result.DetectedTypes);
+    }
+
+    [Fact]
+    public void Redact_AccentedTurkishNames_FoldedAcrossCasingAndDiacritics()
+    {
+        const string input = """
+            Sigortali: Çağla Şahin
+            Hasta: İbrahim Öztürk
+            Not: CAGLA SAHIN, cagla, sahin, IBRAHIM OZTURK ve ozturk raporda geciyor.
+            """;
+
+        var result = _redactor.Redact(input);
+
+        Assert.DoesNotContain("Çağla", result.RedactedText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("CAGLA", result.RedactedText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Şahin", result.RedactedText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("sahin", result.RedactedText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("İbrahim", result.RedactedText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("IBRAHIM", result.RedactedText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Öztürk", result.RedactedText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ozturk", result.RedactedText, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(7, result.RedactedCount);
+    }
+
+    [Fact]
+    public void Redact_OverlappingNameTokens_LongestSpanWins()
+    {
+        const string input = """
+            Sigortali: Ahmet Mehmet
+            Lehtar: Mehmet Yilmaz
+            Beyan: Ahmet Mehmet Yilmaz dosyayi teslim etti.
+            """;
+
+        var result = _redactor.Redact(input);
+
+        // "Ahmet Mehmet" (12 chars) starts at index 0 of the phrase and wins over "Ahmet",
+        // then "Yilmaz" (6 chars) is redacted after it.
+        Assert.Contains("Beyan: [REDACTED_NAME] [REDACTED_NAME] dosyayi teslim etti.", result.RedactedText);
+        Assert.DoesNotContain("Ahmet", result.RedactedText);
+        Assert.DoesNotContain("Mehmet", result.RedactedText);
+        Assert.DoesNotContain("Yilmaz", result.RedactedText);
+        Assert.Equal(4, result.RedactedCount);
+    }
+
+    [Fact]
+    public void Redact_LargeDocumentWith30Names_RedactsAllOccurrences()
+    {
+        var names = new[]
+        {
+            "Ahmet Yilmaz", "Zeynep Kaya", "Mehmet Demir", "Ayse Celik", "Mustafa Sahin",
+            "Fatma Yildiz", "Emre Ozturk", "Elif Aydin", "Burak Arslan", "Selin Dogan",
+            "Caner Kilic", "Merve Aslan", "Omer Cetin", "Gamze Kara", "Hakan Koc",
+            "Deniz Kurt", "Kamil O’Yilmaz", "Cagla Gunes", "Ibrahim Aksoy", "Umit Polat",
+            "Buse Erdogan", "Onur Ozkan", "Derya Simsek", "Kerem Korkmaz", "Esra Yavuz",
+            "Tolga Tekin", "Pinar Bulut", "Serkan Karaca", "Nihan Uysal", "Volkan Acar"
+        };
+
+        var sb = new System.Text.StringBuilder(110_000);
+        for (var i = 0; i < names.Length; i++)
+        {
+            sb.AppendLine($"Sigortali Adi Soyadi: {names[i]} | TCKN: {10000000001L + i} | Tarih: 11.03.2026");
+        }
+
+        var chunk = 0;
+        while (sb.Length < 100_000)
+        {
+            var name = names[chunk % names.Length];
+            var parts = name.Split(' ');
+            sb.AppendLine($"Police No: MSG-2026-{chunk:D5} | Inceleme notu: {name} dosyasi incelendi. {parts[^1]} tarafindan beyan edilen hasar tutari 12.450 TL olup, eksper raporu uygundur.");
+            chunk++;
+        }
+
+        var result = _redactor.Redact(sb.ToString());
+
+        Assert.Equal(["NAME", "TCKN"], result.DetectedTypes);
+        Assert.True(result.RedactedCount > 1000);
+        foreach (var name in names)
+        {
+            Assert.DoesNotContain(name, result.RedactedText);
+            foreach (var part in name.Split(' '))
+            {
+                Assert.DoesNotContain(part, result.RedactedText);
+            }
+        }
+
+        Assert.Contains("eksper raporu uygundur.", result.RedactedText);
+    }
 }
