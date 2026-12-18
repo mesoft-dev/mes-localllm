@@ -74,6 +74,7 @@ public static class DependencyInjection
         services.AddSingleton<IOcrService, TesseractOcrService>();
         services.AddSingleton<IScenarioRegistry, FileSystemScenarioRegistry>();
         services.AddSingleton<UploadLockPool>();
+        services.AddSingleton<IDocumentJobQueueSignal, DocumentJobQueueSignal>();
         services.AddScoped<ISettingsService, SettingsService>();
         services.AddScoped<IDocumentDeletionService, DocumentDeletionService>();
         services.AddScoped<IDocumentUploadRegistrationService, DocumentUploadRegistrationService>();
