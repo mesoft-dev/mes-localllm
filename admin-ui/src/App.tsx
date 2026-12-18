@@ -33,6 +33,7 @@ import { CasesWorkspace } from './components/CasesWorkspace';
 import { ResponsiveDataTable } from './components/ResponsiveDataTable';
 import { PageShell } from './components/PageShell';
 import { EMPTY_FILTERS, reviewDecisionLabel, statusOrVerdictLabel } from './documentFilters';
+import { pickPostDeleteTargetId } from './focusRestore';
 import { createLatestOnly } from './latestOnly';
 import { loadAuditLogs } from './auditLogs';
 
@@ -71,6 +72,14 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const [logsRestricted, setLogsRestricted] = useState(false);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [selectedDoc, setSelectedDoc] = useState<DocumentDetail | null>(null);
+  const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const docSearchRef = useRef<HTMLInputElement>(null);
+  const tableRegionRef = useRef<HTMLDivElement>(null);
+  const pendingDeleteFocusRef = useRef<{
+    deletedId: string;
+    targetId: string | null;
+    previousDocuments: DocumentListItem[];
+  } | null>(null);
 
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const uploadIdempotencyKey = useRef<string | null>(null);
@@ -215,7 +224,30 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   useEffect(() => {
     setUploadFile(null);
     uploadIdempotencyKey.current = null;
+    pendingDeleteFocusRef.current = null;
   }, [activeTab]);
+
+  useEffect(() => {
+    const pending = pendingDeleteFocusRef.current;
+    if (!pending || selectedDoc !== null) return;
+    if (documents === pending.previousDocuments && documents.some((d) => d.id === pending.deletedId)) {
+      return;
+    }
+
+    pendingDeleteFocusRef.current = null;
+
+    const targetBtn =
+      (pending.targetId ? rowButtonRefs.current.get(pending.targetId) : undefined) ??
+      (documents[0] ? rowButtonRefs.current.get(documents[0].id) : undefined);
+
+    if (targetBtn?.isConnected) {
+      targetBtn.focus();
+    } else if (docSearchRef.current?.isConnected) {
+      docSearchRef.current.focus();
+    } else if (tableRegionRef.current?.isConnected) {
+      tableRegionRef.current.focus();
+    }
+  }, [documents, selectedDoc]);
 
   useEffect(() => {
     if (!uploading) return;
@@ -256,6 +288,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
 
   const handleOpenDocument = async (id: string) => {
     try {
+      pendingDeleteFocusRef.current = null;
       const detail = await api.getDocument(id);
       setSelectedDoc(detail);
     } catch (err) {
@@ -302,6 +335,11 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const handleDelete = async (id: string, reason?: string) => {
     try {
       await api.deleteDocument(id, reason);
+      pendingDeleteFocusRef.current = {
+        deletedId: id,
+        targetId: pickPostDeleteTargetId(documents, id),
+        previousDocuments: documents
+      };
       setSelectedDoc(null);
       await loadAll();
     } catch (err) {
@@ -577,6 +615,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-500" />
                     <input
                       id="doc-search"
+                      ref={docSearchRef}
                       type="search"
                       placeholder="File name, policy or claim number, or text inside"
                       value={filters.query}
@@ -665,6 +704,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                 )}
               </div>
               <ResponsiveDataTable
+                regionRef={tableRegionRef}
                 captionId="documents-table-caption"
                 caption={
                   <>
@@ -781,6 +821,13 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                           </td>
                           <td data-label="Actions" className="px-4 py-3">
                             <button
+                              ref={(el) => {
+                                if (el) {
+                                  rowButtonRefs.current.set(doc.id, el);
+                                } else {
+                                  rowButtonRefs.current.delete(doc.id);
+                                }
+                              }}
                               type="button"
                               onClick={() => void handleOpenDocument(doc.id)}
                               className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"

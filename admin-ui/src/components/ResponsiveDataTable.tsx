@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 
 type ResponsiveDataTableAccessibilityProps =
   | {
@@ -21,6 +21,8 @@ export type ResponsiveDataTableProps = ResponsiveDataTableAccessibilityProps & {
   tableClassName?: string;
   /** Additional classes for the `.table-wrapper` scrollable region. */
   wrapperClassName?: string;
+  /** Optional ref to the focusable scroll region, e.g. to move focus there after a row is removed. */
+  regionRef?: RefObject<HTMLDivElement | null>;
   /** Table sections (`<thead>`, `<tbody>`, optional `<tfoot>`). */
   children: ReactNode;
 };
@@ -36,11 +38,19 @@ export function ResponsiveDataTable({
   ariaLabel,
   tableClassName = 'text-left text-sm',
   wrapperClassName = '',
+  regionRef,
   children
 }: ResponsiveDataTableProps) {
   const generatedId = useId();
   const resolvedCaptionId = captionId ?? `table-caption-${generatedId}`;
-  const wrapperRef = useRef<HTMLDivElement>(null);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const setWrapper = useCallback(
+    (el: HTMLDivElement | null) => {
+      wrapperRef.current = el;
+      if (regionRef) regionRef.current = el;
+    },
+    [regionRef]
+  );
   const [scrollState, setScrollState] = useState({
     hasOverflow: false,
     canScrollLeft: false,
@@ -91,7 +101,7 @@ export function ResponsiveDataTable({
       )}
       <div className="relative">
         <div
-          ref={wrapperRef}
+          ref={setWrapper}
           tabIndex={0}
           role="region"
           aria-labelledby={hasVisibleCaption ? resolvedCaptionId : undefined}
