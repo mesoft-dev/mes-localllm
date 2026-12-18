@@ -15,6 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\MesLocalLlm.Api\MesLocalLlm.Api.csproj" />
     <ProjectReference Include="..\..\src\MesLocalLlm.Core\MesLocalLlm.Core.csproj" />
     <ProjectReference Include="..\..\src\MesLocalLlm.Infrastructure\MesLocalLlm.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\MesLocalLlm.Agents\MesLocalLlm.Agents.csproj" />
