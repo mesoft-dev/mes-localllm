@@ -189,29 +189,44 @@ public sealed class RetentionService(AppDbContext db) : IRetentionService
 
         var skippedHeldCount = allDocs.Count(d => d.LegalHold && (d.UploadedAtUtc < pdfCutoff || d.UploadedAtUtc < textCutoff));
 
-        var report = new RetentionRunReport(
-            DryRun: dryRun,
-            AsOfUtc: now,
-            SkippedLegalHoldCount: skippedHeldCount,
-            ExpiredPdfsCount: expiredPdfDocs.Count,
-            ExpiredExtractedTextsCount: expiredTextDocIds.Count,
-            ExpiredAgentStepsCount: expiredAgentStepIds.Count,
-            ExpiredAuditLogsCount: expiredAuditLogIds.Count,
-            BackupRetentionDays: policy.BackupRetentionDays);
-
         if (dryRun)
         {
-            return report;
+            return new RetentionRunReport(
+                DryRun: true,
+                AsOfUtc: now,
+                SkippedLegalHoldCount: skippedHeldCount,
+                ExpiredPdfsCount: expiredPdfDocs.Count,
+                ExpiredExtractedTextsCount: expiredTextDocIds.Count,
+                ExpiredAgentStepsCount: expiredAgentStepIds.Count,
+                ExpiredAuditLogsCount: expiredAuditLogIds.Count,
+                BackupRetentionDays: policy.BackupRetentionDays);
         }
 
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 
+        var actualDeletedPdfs = 0;
+        var actualPurgedTexts = 0;
+        var actualDeletedSteps = 0;
+        var actualDeletedAuditLogs = 0;
+
         if (expiredPdfDocs.Count > 0)
         {
             var pdfIds = expiredPdfDocs.Select(d => d.Id).ToList();
-            await db.DocumentFiles.Where(f => pdfIds.Contains(f.DocumentId)).ExecuteDeleteAsync(cancellationToken);
+            actualDeletedPdfs = await db.DocumentFiles
+                .Where(f => pdfIds.Contains(f.DocumentId) &&
+                            !db.Documents.Any(d => d.Id == f.DocumentId && d.LegalHold))
+                .ExecuteDeleteAsync(cancellationToken);
 
-            foreach (var d in expiredPdfDocs)
+            var remainingPdfIds = actualDeletedPdfs == expiredPdfDocs.Count
+                ? new HashSet<Guid>()
+                : (await db.DocumentFiles
+                    .AsNoTracking()
+                    .Where(f => pdfIds.Contains(f.DocumentId))
+                    .Select(f => f.DocumentId)
+                    .ToListAsync(cancellationToken))
+                .ToHashSet();
+
+            foreach (var d in expiredPdfDocs.Where(d => !remainingPdfIds.Contains(d.Id)))
             {
                 db.DeletionTombstones.Add(new DeletionTombstone
                 {
@@ -227,20 +242,35 @@ public sealed class RetentionService(AppDbContext db) : IRetentionService
 
         if (expiredTextDocIds.Count > 0)
         {
-            await db.Documents
-                .Where(d => expiredTextDocIds.Contains(d.Id))
+            actualPurgedTexts = await db.Documents
+                .Where(d => expiredTextDocIds.Contains(d.Id) && !d.LegalHold)
                 .ExecuteUpdateAsync(s => s.SetProperty(d => d.ExtractedText, string.Empty), cancellationToken);
         }
 
         if (expiredAgentStepIds.Count > 0)
         {
-            await db.AgentSteps.Where(s => expiredAgentStepIds.Contains(s.Id)).ExecuteDeleteAsync(cancellationToken);
+            actualDeletedSteps = await db.AgentSteps
+                .Where(s => expiredAgentStepIds.Contains(s.Id) &&
+                            !db.Documents.Any(d => d.Id == s.InsuranceDocumentId && d.LegalHold))
+                .ExecuteDeleteAsync(cancellationToken);
         }
 
         if (expiredAuditLogIds.Count > 0)
         {
-            await db.AuditLogs.Where(a => expiredAuditLogIds.Contains(a.Id)).ExecuteDeleteAsync(cancellationToken);
+            actualDeletedAuditLogs = await db.AuditLogs
+                .Where(a => expiredAuditLogIds.Contains(a.Id))
+                .ExecuteDeleteAsync(cancellationToken);
         }
+
+        var report = new RetentionRunReport(
+            DryRun: false,
+            AsOfUtc: now,
+            SkippedLegalHoldCount: skippedHeldCount,
+            ExpiredPdfsCount: actualDeletedPdfs,
+            ExpiredExtractedTextsCount: actualPurgedTexts,
+            ExpiredAgentStepsCount: actualDeletedSteps,
+            ExpiredAuditLogsCount: actualDeletedAuditLogs,
+            BackupRetentionDays: policy.BackupRetentionDays);
 
         db.AuditLogs.Add(new AuditLog
         {
@@ -289,7 +319,8 @@ public sealed class RetentionService(AppDbContext db) : IRetentionService
         if (pdfOnlyIds.Count > 0)
         {
             pdfsDeleted = await db.DocumentFiles
-                .Where(f => pdfOnlyIds.Contains(f.DocumentId))
+                .Where(f => pdfOnlyIds.Contains(f.DocumentId) &&
+                            !db.Documents.Any(d => d.Id == f.DocumentId && d.LegalHold))
                 .ExecuteDeleteAsync(cancellationToken);
         }
 

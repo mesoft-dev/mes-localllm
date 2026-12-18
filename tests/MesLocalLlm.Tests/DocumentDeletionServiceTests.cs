@@ -103,10 +103,56 @@ public sealed class DocumentDeletionServiceTests
         Assert.Equal(0, await verifyDb.AuditLogs.CountAsync(a => a.EventType == "DocumentDeleted"));
     }
 
+    [Fact]
+    public async Task DeleteAsync_WhenUnderLegalHold_ReturnsLegalHoldAndPreservesDocumentPdfStepsAndAudit()
+    {
+        using var fixture = new TestDatabase();
+        var docId = await SeedDocumentWithPdfAndStepsAsync(fixture, "Held policy text", legalHold: true);
+
+        await using (var db = fixture.CreateContext())
+        {
+            var service = new DocumentDeletionService(db);
+            var outcome = await service.DeleteAsync(docId, "admin", "test", "127.0.0.1");
+            Assert.Equal(DocumentDeleteOutcome.LegalHold, outcome);
+        }
+
+        await using var verifyDb = fixture.CreateContext();
+        Assert.NotNull(await verifyDb.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == docId));
+        Assert.NotNull(await verifyDb.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == docId));
+        Assert.Equal(2, await verifyDb.AgentSteps.CountAsync(s => s.InsuranceDocumentId == docId));
+        Assert.Equal(0, await verifyDb.AuditLogs.CountAsync(a => a.EventType == "DocumentDeleted"));
+        Assert.Equal(0, await verifyDb.DeletionTombstones.CountAsync(t => t.DocumentId == docId));
+    }
+
+    [Fact]
+    public async Task DeleteAsync_WhenLegalHoldEnabledConcurrentlyBeforeDelete_AtomicallyReturnsLegalHold()
+    {
+        using var fixture = new TestDatabase();
+        var docId = await SeedDocumentWithPdfAndStepsAsync(fixture, "Race policy text", legalHold: false);
+
+        var interceptor = new ConcurrentLegalHoldBeforeDeleteInterceptor(docId);
+        await using (var db = fixture.CreateContext(interceptor))
+        {
+            var service = new DocumentDeletionService(db);
+            var outcome = await service.DeleteAsync(docId, "admin", "race test", "127.0.0.1");
+            Assert.Equal(DocumentDeleteOutcome.LegalHold, outcome);
+        }
+
+        Assert.True(interceptor.Injected);
+        await using var verifyDb = fixture.CreateContext();
+        var remaining = await verifyDb.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.Id == docId);
+        Assert.NotNull(remaining);
+        Assert.NotNull(await verifyDb.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == docId));
+        Assert.Equal(2, await verifyDb.AgentSteps.CountAsync(s => s.InsuranceDocumentId == docId));
+        Assert.Equal(0, await verifyDb.AuditLogs.CountAsync(a => a.EventType == "DocumentDeleted"));
+        Assert.Equal(0, await verifyDb.DeletionTombstones.CountAsync(t => t.DocumentId == docId));
+    }
+
     private static async Task<Guid> SeedDocumentWithPdfAndStepsAsync(
         TestDatabase fixture,
         string extractedText,
-        ProcessingStatus status = ProcessingStatus.Completed)
+        ProcessingStatus status = ProcessingStatus.Completed,
+        bool legalHold = false)
     {
         await using var db = fixture.CreateContext();
         var doc = new InsuranceDocument
@@ -115,6 +161,8 @@ public sealed class DocumentDeletionServiceTests
             Sha256Hash = "abc123",
             ExtractedText = extractedText,
             Status = status,
+            LegalHold = legalHold,
+            LegalHoldReason = legalHold ? "Litigation hold" : null,
             AgentSteps =
             [
                 new AgentStepLog { StepOrder = 1, AgentName = "LocalClassifierAgent", ModelName = "local" },
@@ -125,6 +173,35 @@ public sealed class DocumentDeletionServiceTests
         db.DocumentFiles.Add(new DocumentFile { DocumentId = doc.Id, Content = [0x25, 0x50, 0x44, 0x46] });
         await db.SaveChangesAsync();
         return doc.Id;
+    }
+
+    private sealed class ConcurrentLegalHoldBeforeDeleteInterceptor(Guid documentId) : DbCommandInterceptor
+    {
+        public bool Injected { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Injected &&
+                command.CommandText.Contains("DELETE FROM \"insurance_documents\"", StringComparison.OrdinalIgnoreCase) &&
+                command.Connection is not null)
+            {
+                Injected = true;
+                await using var holdCmd = command.Connection.CreateCommand();
+                holdCmd.Transaction = command.Transaction;
+                holdCmd.CommandText = "UPDATE \"insurance_documents\" SET \"LegalHold\" = 1 WHERE \"Id\" = @id";
+                var p = holdCmd.CreateParameter();
+                p.ParameterName = "@id";
+                p.Value = documentId.ToString().ToUpperInvariant();
+                holdCmd.Parameters.Add(p);
+                await holdCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            return await base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 
     private sealed class FailAuditLogSaveInterceptor : SaveChangesInterceptor

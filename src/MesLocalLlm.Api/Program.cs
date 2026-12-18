@@ -548,6 +548,7 @@ api.MapDelete("/documents/{id:guid}", async (
     return outcome switch
     {
         DocumentDeleteOutcome.NotFound => Results.NotFound(),
+        DocumentDeleteOutcome.LegalHold => Results.Conflict(new { error = "This document is under legal hold and cannot be deleted." }),
         DocumentDeleteOutcome.InProgress => Results.Conflict(new { error = "The document is still being processed. Try again in a moment." }),
         _ => Results.Ok(new { deleted = true })
     };
