@@ -226,136 +226,7 @@ public static class GovernanceEndpoints
         });
 
         // T1: Async 202 Accepted Persistent Upload Queue + Job Status Endpoint
-        api.MapPost("/documents/enqueue", async (
-            HttpRequest request,
-            HttpContext http,
-            IPdfTextExtractor pdfExtractor,
-            IOcrService ocr,
-            IDocumentUploadRegistrationService registrationService,
-            IDocumentJobQueueService jobQueue,
-            AppDbContext db,
-            CancellationToken ct) =>
-        {
-            var actor = GetActor(http);
-            if (actor.Role == UserRole.Auditor)
-            {
-                return Results.Forbid();
-            }
-
-            if (!request.HasFormContentType)
-            {
-                return Results.BadRequest(new { error = "Expected multipart/form-data with a PDF file." });
-            }
-
-            var form = await request.ReadFormAsync(ct);
-            var file = form.Files.GetFile("file");
-            if (file is null || file.Length == 0 || !file.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
-            {
-                return Results.BadRequest(new { error = "A valid .pdf file is required." });
-            }
-
-            // G2: Upload-time Frontier escalation is ignored; external dispatch requires explicit preview and approval via /api/documents/{id}/frontier-escalate.
-            DataEgressPolicy? overridePolicy = null;
-            string? policyText = form["egressPolicy"];
-            if (!string.IsNullOrWhiteSpace(policyText))
-            {
-                if (!Enum.TryParse<DataEgressPolicy>(policyText, true, out var parsed) || !Enum.IsDefined(parsed))
-                {
-                    return Results.BadRequest(new { error = "Invalid egressPolicy." });
-                }
-                overridePolicy = parsed;
-            }
-
-            await using var ms = new MemoryStream();
-            await file.CopyToAsync(ms, ct);
-            var bytes = ms.ToArray();
-            var sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
-            ms.Position = 0;
-
-            PdfExtractionResult extracted;
-            try
-            {
-                extracted = pdfExtractor.Extract(ms);
-            }
-            catch
-            {
-                return Results.BadRequest(new { error = "The file could not be read as a PDF." });
-            }
-
-            var text = extracted.Text;
-            var pages = extracted.PageTexts ?? [];
-            var blankPages = extracted.ScannedPages();
-            var ocrPages = 0;
-            if (blankPages.Count > 0 && ocr.IsAvailable)
-            {
-                try
-                {
-                    var read = await ocr.RecognizeAsync(bytes, blankPages, ct);
-                    if (read.Count > 0)
-                    {
-                        var merged = pages.ToList();
-                        foreach (var (page, pageText) in read) merged[page - 1] = pageText;
-                        text = PdfExtractionResult.JoinPages(merged);
-                        ocrPages = read.Count;
-                    }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                }
-            }
-
-            var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault();
-            var registration = await registrationService.RegisterAsync(
-                new DocumentUploadRegistrationRequest(
-                    FileName: Path.GetFileName(file.FileName),
-                    ContentType: file.ContentType ?? "application/pdf",
-                    FileSizeBytes: file.Length,
-                    Sha256Hash: sha256,
-                    ExtractedText: text,
-                    PageCount: extracted.PageCount,
-                    OcrPages: ocrPages,
-                    UnreadPages: blankPages.Count - ocrPages,
-                    PdfBytes: bytes,
-                    IdempotencyKey: idempotencyKey,
-                    TeamId: actor.TeamId,
-                    UploadedBy: actor.Username),
-                ct);
-
-            var doc = registration.Document;
-            if (!registration.IsIdempotentReplay)
-            {
-                var job = await jobQueue.EnqueueAsync(doc.Id, requestFrontierEscalation: false, overridePolicy, ct);
-                return Results.Accepted($"/api/jobs/{job.Id}", new
-                {
-                    jobId = job.Id,
-                    documentId = doc.Id,
-                    status = job.Status.ToString(),
-                    stage = job.Stage
-                });
-            }
-
-            if (!AccessControlRules.CanReadResource(actor, doc.TeamId))
-            {
-                return Results.Forbid();
-            }
-
-            var existingJob = await db.ProcessingJobs
-                .AsNoTracking()
-                .Where(j => j.DocumentId == doc.Id)
-                .OrderByDescending(j => j.CreatedAtUtc)
-                .FirstOrDefaultAsync(ct);
-
-            return Results.Accepted(
-                existingJob is not null ? $"/api/jobs/{existingJob.Id}" : $"/api/documents/{doc.Id}",
-                new
-                {
-                    jobId = existingJob?.Id,
-                    documentId = doc.Id,
-                    status = existingJob?.Status.ToString() ?? doc.Status.ToString(),
-                    stage = existingJob?.Stage ?? doc.Status.ToString(),
-                    idempotentReplay = true
-                });
-        }).DisableAntiforgery();
+        api.MapPost("/documents/enqueue", HandleEnqueueDocumentAsync).DisableAntiforgery();
 
         api.MapGet("/jobs/{jobId:guid}", async (Guid jobId, HttpContext http, AppDbContext db, CancellationToken ct) =>
         {
@@ -487,5 +358,109 @@ public static class GovernanceEndpoints
                 dataLeftNetwork = result.Document.DataLeftNetwork
             });
         });
+    }
+
+    internal static bool HasPdfMagicHeader(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 5 && bytes[..5].SequenceEqual("%PDF-"u8);
+
+    internal static async Task<IResult> HandleEnqueueDocumentAsync(
+        HttpRequest request,
+        HttpContext http,
+        IDocumentUploadRegistrationService registrationService,
+        IDocumentJobQueueService jobQueue,
+        AppDbContext db,
+        CancellationToken ct)
+    {
+        var actor = GetActor(http);
+        if (actor.Role == UserRole.Auditor)
+        {
+            return Results.Forbid();
+        }
+
+        if (!request.HasFormContentType)
+        {
+            return Results.BadRequest(new { error = "Expected multipart/form-data with a PDF file." });
+        }
+
+        var form = await request.ReadFormAsync(ct);
+        var file = form.Files.GetFile("file");
+        if (file is null || file.Length == 0 || !file.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.BadRequest(new { error = "A valid .pdf file is required." });
+        }
+
+        // G2: Upload-time Frontier escalation is ignored; external dispatch requires explicit preview and approval via /api/documents/{id}/frontier-escalate.
+        DataEgressPolicy? overridePolicy = null;
+        string? policyText = form["egressPolicy"];
+        if (!string.IsNullOrWhiteSpace(policyText))
+        {
+            if (!Enum.TryParse<DataEgressPolicy>(policyText, true, out var parsed) || !Enum.IsDefined(parsed))
+            {
+                return Results.BadRequest(new { error = "Invalid egressPolicy." });
+            }
+            overridePolicy = parsed;
+        }
+
+        await using var ms = new MemoryStream();
+        await file.CopyToAsync(ms, ct);
+        var bytes = ms.ToArray();
+        if (!HasPdfMagicHeader(bytes))
+        {
+            return Results.BadRequest(new { error = "The file could not be read as a PDF." });
+        }
+
+        var sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+        var idempotencyKey = request.Headers["Idempotency-Key"].FirstOrDefault();
+        var registration = await registrationService.RegisterAsync(
+            new DocumentUploadRegistrationRequest(
+                FileName: Path.GetFileName(file.FileName),
+                ContentType: file.ContentType ?? "application/pdf",
+                FileSizeBytes: file.Length,
+                Sha256Hash: sha256,
+                ExtractedText: string.Empty,
+                PageCount: 0,
+                OcrPages: 0,
+                UnreadPages: 0,
+                PdfBytes: bytes,
+                IdempotencyKey: idempotencyKey,
+                TeamId: actor.TeamId,
+                UploadedBy: actor.Username),
+            ct);
+
+        var doc = registration.Document;
+        if (!registration.IsIdempotentReplay)
+        {
+            var job = await jobQueue.EnqueueAsync(doc.Id, requestFrontierEscalation: false, overridePolicy, ct);
+            return Results.Accepted($"/api/jobs/{job.Id}", new
+            {
+                jobId = job.Id,
+                documentId = doc.Id,
+                status = job.Status.ToString(),
+                stage = job.Stage
+            });
+        }
+
+        if (!AccessControlRules.CanReadResource(actor, doc.TeamId))
+        {
+            return Results.Forbid();
+        }
+
+        var existingJob = await db.ProcessingJobs
+            .AsNoTracking()
+            .Where(j => j.DocumentId == doc.Id)
+            .OrderByDescending(j => j.CreatedAtUtc)
+            .FirstOrDefaultAsync(ct);
+
+        return Results.Accepted(
+            existingJob is not null ? $"/api/jobs/{existingJob.Id}" : $"/api/documents/{doc.Id}",
+            new
+            {
+                jobId = existingJob?.Id,
+                documentId = doc.Id,
+                status = existingJob?.Status.ToString() ?? doc.Status.ToString(),
+                stage = existingJob?.Stage ?? doc.Status.ToString(),
+                idempotentReplay = true
+            });
     }
 }

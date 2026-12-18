@@ -12,7 +12,7 @@ public sealed class DocumentProcessingWorker(
     ILogger<DocumentProcessingWorker> logger) : BackgroundService
 {
     private const int MaxConcurrency = 2;
-    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan IdlePollInterval = TimeSpan.FromMilliseconds(1500);
     private readonly string _workerId = $"worker-{Environment.MachineName}-{Guid.NewGuid():N}"[..32];
     private readonly SemaphoreSlim _concurrency = new(MaxConcurrency, MaxConcurrency);
