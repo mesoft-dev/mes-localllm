@@ -34,7 +34,7 @@ export function LoginScreen({ setupRequired, onSignedIn }: Props) {
     }
   };
 
-  const field = 'mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white';
+  const field = 'ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm';
 
   return (
     <PageShell variant="centered">
@@ -110,7 +110,7 @@ export function LoginScreen({ setupRequired, onSignedIn }: Props) {
         <button
           type="submit"
           disabled={busy}
-          className="w-full rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+          className="ui-btn-primary w-full rounded-lg px-5 py-2 text-sm font-semibold disabled:opacity-50"
         >
           {busy ? 'Please wait…' : setupRequired ? 'Create account' : 'Sign in'}
         </button>

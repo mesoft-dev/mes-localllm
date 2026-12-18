@@ -46,7 +46,7 @@ export function AccountSection({ username, onSessionEnded }: Props) {
     }
   };
 
-  const field = 'mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white';
+  const field = 'ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm';
 
   return (
     <section
@@ -91,7 +91,7 @@ export function AccountSection({ username, onSessionEnded }: Props) {
         <button
           type="submit"
           disabled={busy}
-          className="rounded-lg border border-slate-700 bg-slate-800 px-5 py-2 text-sm font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+          className="ui-btn-outline rounded-lg px-5 py-2 text-sm font-semibold disabled:opacity-50"
         >
           Change password
         </button>
