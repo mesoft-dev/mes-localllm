@@ -4,6 +4,7 @@ using MesLocalLlm.Core;
 using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
 using MesLocalLlm.Infrastructure.Services;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace MesLocalLlm.Tests;
 
@@ -91,6 +92,132 @@ public sealed class AccountAndScanTests
         }
 
         Assert.False(throttle.TryBeginAttempt("admin", out _));
+    }
+
+    [Fact]
+    public void LoginThrottle_SweepsExpiredLockoutsAndStaleAttempts()
+    {
+        var clock = new FakeClock();
+        var throttle = new LoginThrottle(clock);
+
+        // Lock one user and record a single failed attempt for another.
+        for (var i = 0; i < LoginThrottle.MaxAttempts; i++) throttle.TryBeginAttempt("locked-user", "127.0.0.1", out _);
+        throttle.TryBeginAttempt("stale-user", "127.0.0.1", out _);
+        Assert.Equal(2, throttle.TrackedEntryCount);
+
+        // Past LockTime, the expired lockout is swept while the recent failed attempt remains.
+        clock.Now += LoginThrottle.LockTime + TimeSpan.FromSeconds(1);
+        Assert.True(throttle.TryBeginAttempt("trigger-1", "127.0.0.1", out _));
+        Assert.Equal(2, throttle.TrackedEntryCount); // stale-user + trigger-1
+
+        // Past idle expiration, stale-user and trigger-1 are swept too.
+        clock.Now += LoginThrottle.DefaultIdleExpiration + TimeSpan.FromSeconds(1);
+        Assert.True(throttle.TryBeginAttempt("trigger-2", "127.0.0.1", out _));
+        Assert.Equal(1, throttle.TrackedEntryCount);
+    }
+
+    [Fact]
+    public void LoginThrottle_ResetsStaleAttemptCountAfterIdleExpiration()
+    {
+        var clock = new FakeClock();
+        var throttle = new LoginThrottle(clock);
+
+        for (var i = 0; i < LoginThrottle.MaxAttempts - 1; i++)
+        {
+            Assert.True(throttle.TryBeginAttempt("alice", "127.0.0.1", out _));
+        }
+
+        clock.Now += LoginThrottle.DefaultIdleExpiration + TimeSpan.FromSeconds(1);
+
+        // Stale attempts expired, so alice gets a fresh set of MaxAttempts before locking.
+        for (var i = 0; i < LoginThrottle.MaxAttempts; i++)
+        {
+            Assert.True(throttle.TryBeginAttempt("alice", "127.0.0.1", out _));
+        }
+
+        Assert.False(throttle.TryBeginAttempt("alice", "127.0.0.1", out _));
+    }
+
+    [Fact]
+    public void LoginThrottle_EvictsOldestLockoutWhenAllEntriesAreLocked()
+    {
+        var clock = new FakeClock();
+        var throttle = new LoginThrottle(clock, maxEntries: 2);
+
+        for (var i = 0; i < LoginThrottle.MaxAttempts; i++) throttle.TryBeginAttempt("first", "10.0.0.1", out _);
+        clock.Now += TimeSpan.FromSeconds(10);
+        for (var i = 0; i < LoginThrottle.MaxAttempts; i++) throttle.TryBeginAttempt("second", "10.0.0.1", out _);
+
+        Assert.Equal(2, throttle.TrackedEntryCount);
+
+        clock.Now += TimeSpan.FromSeconds(10);
+        Assert.True(throttle.TryBeginAttempt("third", "10.0.0.1", out _));
+        Assert.Equal(2, throttle.TrackedEntryCount);
+        // Second (newer lockout) remains locked, while first (oldest lockout) was evicted.
+        Assert.False(throttle.TryBeginAttempt("second", "10.0.0.1", out _));
+        Assert.True(throttle.TryBeginAttempt("first", "10.0.0.1", out _));
+    }
+
+    [Fact]
+    public void LoginThrottle_ResolvesFromDependencyInjectionWithDefaults()
+    {
+        using var provider = new ServiceCollection()
+            .AddSingleton<LoginThrottle>()
+            .BuildServiceProvider();
+
+        var throttle = provider.GetRequiredService<LoginThrottle>();
+        Assert.True(throttle.TryBeginAttempt("admin", out _));
+        Assert.Equal(1, throttle.TrackedEntryCount);
+    }
+
+    [Fact]
+    public void LoginThrottle_CapsTrackedEntriesAndPreservesActiveLockouts()
+    {
+        var clock = new FakeClock();
+        var throttle = new LoginThrottle(clock, maxEntries: 5);
+
+        // Lock the target account first.
+        for (var i = 0; i < LoginThrottle.MaxAttempts; i++) throttle.TryBeginAttempt("victim", "10.0.0.1", out _);
+        Assert.False(throttle.TryBeginAttempt("victim", "10.0.0.1", out _));
+
+        // Flood with more distinct usernames than maxEntries.
+        for (var i = 0; i < 50; i++)
+        {
+            clock.Now += TimeSpan.FromMilliseconds(10);
+            Assert.True(throttle.TryBeginAttempt($"flood-{i}", "10.0.0.1", out _));
+        }
+
+        Assert.Equal(5, throttle.TrackedEntryCount);
+        // Active lockout must still be enforced because unlocked entries were evicted first.
+        Assert.False(throttle.TryBeginAttempt("victim", "10.0.0.1", out _));
+    }
+
+    [Fact]
+    public void LoginThrottle_BoundsAndReclaimsEntriesUnderLargeProbeBurst()
+    {
+        var clock = new FakeClock();
+        var throttle = new LoginThrottle(clock);
+
+        for (var i = 0; i < 100_000; i++)
+        {
+            Assert.True(throttle.TryBeginAttempt($"probe-user-{i:D8}-{new string('a', 44)}", "127.0.0.1", out _));
+        }
+
+        Assert.True(throttle.TrackedEntryCount <= LoginThrottle.DefaultMaxEntries);
+
+        clock.Now += LoginThrottle.LockTime + TimeSpan.FromHours(2);
+        Assert.True(throttle.TryBeginAttempt("post-expiry-trigger", "127.0.0.1", out _));
+
+        Assert.Equal(1, throttle.TrackedEntryCount);
+    }
+
+    [Fact]
+    public void LoginThrottle_RejectsInvalidConfiguration()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LoginThrottle(maxEntries: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LoginThrottle(maxEntries: -5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LoginThrottle(idleExpiration: TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LoginThrottle(idleExpiration: TimeSpan.FromSeconds(-1)));
     }
 
     [Theory]
