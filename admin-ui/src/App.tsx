@@ -32,6 +32,7 @@ import { AccountSection } from './components/AccountSection';
 import { CasesWorkspace } from './components/CasesWorkspace';
 import { EMPTY_FILTERS, reviewDecisionLabel, statusOrVerdictLabel } from './documentFilters';
 import { createLatestOnly } from './latestOnly';
+import { loadAuditLogs } from './auditLogs';
 
 type Tab = 'cases' | 'documents' | 'logs' | 'settings';
 
@@ -65,6 +66,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const onSignedOutRef = useRef(onSignedOut);
   onSignedOutRef.current = onSignedOut;
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
+  const [logsRestricted, setLogsRestricted] = useState(false);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [selectedDoc, setSelectedDoc] = useState<DocumentDetail | null>(null);
 
@@ -113,10 +115,10 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     const isCurrent = listRequests.current.replace();
     const requestFilters = filtersRef.current;
     try {
-      const [dash, docs, auditLogs, cfg] = await Promise.all([
+      const [dash, docs, auditResult, cfg] = await Promise.all([
         api.getDashboard(),
         api.getDocuments(requestFilters, 0, Math.max(PAGE_SIZE, shownRef.current)),
-        api.getLogs(),
+        loadAuditLogs(() => api.getLogs()),
         api.getSettings()
       ]);
       setSummary(dash);
@@ -126,7 +128,8 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
         shownRef.current = docs.items.length;
         shownFiltersRef.current = requestFilters;
       }
-      setLogs(auditLogs);
+      setLogs(auditResult.logs);
+      setLogsRestricted(auditResult.restricted);
       setSettings(cfg);
 
       const norm = normalizePolicy(cfg.defaultEgressPolicy);
@@ -810,6 +813,12 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
         {/* Tab 2: Audit Logs */}
         {activeTab === 'logs' && (
           <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+            {logsRestricted ? (
+              <div role="status" className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/60 px-4 py-4 text-sm text-slate-300">
+                <Lock className="h-4 w-4 shrink-0 text-slate-400" />
+                <span>Audit &amp; egress logs are restricted to Admin and Auditor accounts.</span>
+              </div>
+            ) : (
             <div tabIndex={0} role="region" aria-labelledby="audit-logs-caption" className="table-wrapper">
               <table className="responsive-table text-left text-sm">
                 <caption id="audit-logs-caption" className="mb-3 text-left text-sm font-semibold text-slate-200">
@@ -855,6 +864,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                 </tbody>
               </table>
             </div>
+            )}
           </section>
         )}
 
