@@ -37,7 +37,7 @@ public static class DependencyInjection
         {
             throw new InvalidOperationException(
                 "Database connection string 'ConnectionStrings:DefaultConnection' is required. " +
-                "Configure it via the 'ConnectionStrings__DefaultConnection' environment variable, user secrets, or appsettings.Development.json.");
+                "Configure it via the 'ConnectionStrings__DefaultConnection' environment variable or user secrets.");
         }
 
         NpgsqlConnectionStringBuilder csb;

@@ -404,6 +404,7 @@ public sealed class GovernanceAndRbacTests
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
+            builder.UseTestConnectionString();
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<DbContextOptions<AppDbContext>>();

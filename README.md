@@ -180,7 +180,15 @@ On Linux/macOS, use `.venv/bin/python` instead. For **QLoRA fine-tuning**, which
 
 ### 2. Run the .NET 10 Backend API
 
-Provide the database connection string matching your `POSTGRES_PASSWORD` via an environment variable (or `dotnet user-secrets` / local `src/MesLocalLlm.Api/appsettings.Development.json`):
+Provide the database connection string matching your `POSTGRES_PASSWORD` through an environment variable or `dotnet user-secrets`. Do not put it in `appsettings.Development.json`: that file is tracked in git.
+
+```powershell
+# PowerShell (Windows)
+$env:ConnectionStrings__DefaultConnection = "Host=localhost;Port=5432;Database=mes_localllm;Username=mesoft;Password=<your-strong-password>"
+# or once, stored outside the repository:
+#   dotnet user-secrets init --project src/MesLocalLlm.Api
+#   dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;...;Password=<your-strong-password>" --project src/MesLocalLlm.Api
+```
 
 ```bash
 export ConnectionStrings__DefaultConnection="Host=localhost;Port=5432;Database=mes_localllm;Username=mesoft;Password=<your-strong-password>"
@@ -212,7 +220,7 @@ Pages without a text layer are then read at 250 DPI, up to 20 pages per file. Wi
 ### Configuration
 
 - `.env` is read by Docker Compose only. The API does **not** read it.
-- The API requires `ConnectionStrings:DefaultConnection` to be set explicitly (via `ConnectionStrings__DefaultConnection`, `dotnet user-secrets`, or local `src/MesLocalLlm.Api/appsettings.Development.json`). In non-Development environments, missing, default, or placeholder passwords are rejected at startup.
+- The API requires `ConnectionStrings:DefaultConnection` to be set explicitly (via the `ConnectionStrings__DefaultConnection` environment variable or `dotnet user-secrets`; not in `appsettings*.json`, which are tracked in git). In non-Development environments, missing, default, or placeholder passwords are rejected at startup.
 - Change the model, endpoints and data egress policy on the Admin Panel's **LLM & Privacy Settings** tab.
 
 ### Troubleshooting
@@ -220,7 +228,7 @@ Pages without a text layer are then read at 250 DPI, up to 20 pages per file. Wi
 | Problem | What to do |
 | :--- | :--- |
 | `failed to connect to the docker API` | Start Docker Desktop and wait until it is ready, or use option 1B. |
-| Health check shows `database: disconnected` | Start PostgreSQL, then check `ConnectionStrings__DefaultConnection` (or your local `appsettings.Development.json` / user secrets). |
+| Health check shows `database: disconnected` | Start PostgreSQL, then check `ConnectionStrings__DefaultConnection` (or your user secrets). |
 | Upload fails with `DbUpdateConcurrencyException` | Update to a version that sets `ValueGeneratedNever()` on the `AgentStepLog` id in `AppDbContext.cs`. Documents from failed uploads stay in `Processing`. |
 | Model answers are very slow | Run `ollama ps` to see whether the model is on the GPU or CPU. On AMD, use option 1B. |
 | Drive `C:` fills up | Set `OLLAMA_MODELS` to a folder on another drive before pulling models. |

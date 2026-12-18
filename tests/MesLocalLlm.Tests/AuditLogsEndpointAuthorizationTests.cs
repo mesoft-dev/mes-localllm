@@ -34,6 +34,7 @@ public sealed class AuditLogsEndpointAuthorizationTests
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
+            builder.UseTestConnectionString();
             builder.UseEnvironment("Testing");
             builder.ConfigureServices(services =>
             {
