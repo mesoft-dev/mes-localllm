@@ -18,6 +18,7 @@ public static class ScenarioRuleEngine
     {
         var results = new List<CaseRuleResult>();
         var now = DateTimeOffset.UtcNow;
+        var evidenceIndex = EvidenceIndex.Build(evidences);
 
         foreach (var rule in scenario.Rules)
         {
@@ -29,23 +30,23 @@ public static class ScenarioRuleEngine
             switch (rule.Operation.ToLowerInvariant())
             {
                 case ScenarioOperations.Required:
-                    results.Add(EvaluateRequired(caseId, scenario.Version, rule, evidences, now));
+                    results.Add(EvaluateRequired(caseId, scenario.Version, rule, evidenceIndex, now));
                     break;
 
                 case ScenarioOperations.EqualsOp:
-                    results.Add(EvaluateEquals(caseId, scenario.Version, rule, evidences, now));
+                    results.Add(EvaluateEquals(caseId, scenario.Version, rule, evidenceIndex, now));
                     break;
 
                 case ScenarioOperations.DifferenceMax:
-                    results.Add(EvaluateDifferenceMax(caseId, scenario.Version, rule, evidences, now));
+                    results.Add(EvaluateDifferenceMax(caseId, scenario.Version, rule, evidenceIndex, now));
                     break;
 
                 case ScenarioOperations.RangeTolerance:
-                    results.AddRange(EvaluateRangeTolerance(caseId, scenario.Version, rule, evidences, now));
+                    results.AddRange(EvaluateRangeTolerance(caseId, scenario.Version, rule, evidenceIndex, now));
                     break;
 
                 case ScenarioOperations.GroupedSumEquals:
-                    results.AddRange(EvaluateGroupedSumEquals(caseId, scenario.Version, rule, evidences, now));
+                    results.AddRange(EvaluateGroupedSumEquals(caseId, scenario.Version, rule, evidenceIndex, now));
                     break;
             }
         }
@@ -124,10 +125,10 @@ public static class ScenarioRuleEngine
         Guid caseId,
         string version,
         ScenarioRuleDefinition rule,
-        IReadOnlyList<CaseFieldEvidence> evidences,
+        EvidenceIndex evidenceIndex,
         DateTimeOffset now)
     {
-        var ev = FindSingle(evidences, rule.Role, rule.FieldKey);
+        var ev = FindSingle(evidenceIndex, rule.Role, rule.FieldKey);
         var hasValue = ev is not null &&
                        (!TurkishValueParser.IsMissing(ev.RawValue) || ev.NormalizedNumber is not null);
 
@@ -151,11 +152,11 @@ public static class ScenarioRuleEngine
         Guid caseId,
         string version,
         ScenarioRuleDefinition rule,
-        IReadOnlyList<CaseFieldEvidence> evidences,
+        EvidenceIndex evidenceIndex,
         DateTimeOffset now)
     {
-        var left = FindSingle(evidences, rule.LeftRole, rule.LeftFieldKey);
-        var right = FindSingle(evidences, rule.RightRole, rule.RightFieldKey);
+        var left = FindSingle(evidenceIndex, rule.LeftRole, rule.LeftFieldKey);
+        var right = FindSingle(evidenceIndex, rule.RightRole, rule.RightFieldKey);
         var leftVal = TurkishValueParser.NormalizeIdentifier(left?.NormalizedText ?? left?.RawValue);
         var rightVal = TurkishValueParser.NormalizeIdentifier(right?.NormalizedText ?? right?.RawValue);
 
@@ -198,11 +199,11 @@ public static class ScenarioRuleEngine
         Guid caseId,
         string version,
         ScenarioRuleDefinition rule,
-        IReadOnlyList<CaseFieldEvidence> evidences,
+        EvidenceIndex evidenceIndex,
         DateTimeOffset now)
     {
-        var actualEv = FindSingle(evidences, rule.LeftRole, rule.LeftFieldKey);
-        var limitEv = FindSingle(evidences, rule.RightRole, rule.RightFieldKey);
+        var actualEv = FindSingle(evidenceIndex, rule.LeftRole, rule.LeftFieldKey);
+        var limitEv = FindSingle(evidenceIndex, rule.RightRole, rule.RightFieldKey);
 
         var actualNum = actualEv?.NormalizedNumber ?? TurkishValueParser.TryParseDecimal(actualEv?.RawValue);
         var limitNum = limitEv?.NormalizedNumber ?? TurkishValueParser.TryParseDecimal(limitEv?.RawValue);
@@ -318,20 +319,12 @@ public static class ScenarioRuleEngine
         Guid caseId,
         string version,
         ScenarioRuleDefinition rule,
-        IReadOnlyList<CaseFieldEvidence> evidences,
+        EvidenceIndex evidenceIndex,
         DateTimeOffset now)
     {
-        var roleEvidences = evidences
-            .Where(e => string.Equals(e.Role, rule.Role, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        var roleEvidences = evidenceIndex.GetByRole(rule.Role);
 
-        var rowIndices = roleEvidences
-            .Select(e => e.RowIndex ?? 0)
-            .Distinct()
-            .OrderBy(i => i)
-            .ToList();
-
-        if (rowIndices.Count == 0)
+        if (roleEvidences.Count == 0)
         {
             return
             [
@@ -348,14 +341,31 @@ public static class ScenarioRuleEngine
             ];
         }
 
+        var rowGroups = roleEvidences
+            .GroupBy(e => e.RowIndex ?? 0)
+            .OrderBy(g => g.Key);
+
         var results = new List<CaseRuleResult>();
-        foreach (var rowIdx in rowIndices)
+        var rowIds = new List<Guid>();
+        var fieldsByKey = new Dictionary<string, CaseFieldEvidence>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rowGroup in rowGroups)
         {
-            var rowItems = roleEvidences.Where(e => (e.RowIndex ?? 0) == rowIdx).ToList();
+            var rowIdx = rowGroup.Key;
+            rowIds.Clear();
+            fieldsByKey.Clear();
+            foreach (var item in rowGroup)
+            {
+                rowIds.Add(item.Id);
+                if (item.FieldKey is not null)
+                {
+                    fieldsByKey.TryAdd(item.FieldKey, item);
+                }
+            }
+
             CaseFieldEvidence? GetRowField(string? key) =>
                 string.IsNullOrWhiteSpace(key)
                     ? null
-                    : rowItems.FirstOrDefault(e => string.Equals(e.FieldKey, key, StringComparison.OrdinalIgnoreCase));
+                    : fieldsByKey.GetValueOrDefault(key);
 
             var labelEv = GetRowField(rule.RowLabelFieldKey);
             var nominalEv = GetRowField(rule.NominalFieldKey);
@@ -364,7 +374,7 @@ public static class ScenarioRuleEngine
             var unitEv = GetRowField(rule.UnitFieldKey);
 
             var label = labelEv?.RawValue ?? $"Satır {rowIdx}";
-            var idsJson = SerializeIds(rowItems.Select(x => x.Id));
+            var idsJson = SerializeIds(rowIds);
 
             var unit = TurkishValueParser.NormalizeUnit(unitEv?.Unit ?? unitEv?.RawValue ?? measuredEv?.Unit ?? nominalEv?.Unit);
             var nominal = nominalEv?.NormalizedNumber ?? TurkishValueParser.TryParseDecimal(nominalEv?.RawValue);
@@ -490,11 +500,11 @@ public static class ScenarioRuleEngine
         Guid caseId,
         string version,
         ScenarioRuleDefinition rule,
-        IReadOnlyList<CaseFieldEvidence> evidences,
+        EvidenceIndex evidenceIndex,
         DateTimeOffset now)
     {
         var expectedRows = ExtractGroupedRows(
-            evidences,
+            evidenceIndex,
             rule.ExpectedRole,
             rule.ExpectedGroupFieldKey,
             rule.ExpectedItemFieldKey,
@@ -503,7 +513,7 @@ public static class ScenarioRuleEngine
             receiptIdFieldKey: null);
 
         var actualRows = ExtractGroupedRows(
-            evidences,
+            evidenceIndex,
             rule.ActualRole,
             rule.ActualGroupFieldKey,
             rule.ActualItemFieldKey,
@@ -528,7 +538,27 @@ public static class ScenarioRuleEngine
             ];
         }
 
+        var actualRowsByKey = new Dictionary<(string Group, string Item, string Unit), List<GroupedRow>>(
+            GroupItemUnitComparer.Instance);
+        foreach (var act in actualRows)
+        {
+            if (act.Group is null || act.Item is null || act.Unit is null)
+            {
+                continue;
+            }
+
+            var key = (act.Group, act.Item, act.Unit);
+            if (!actualRowsByKey.TryGetValue(key, out var bucket))
+            {
+                bucket = [];
+                actualRowsByKey[key] = bucket;
+            }
+
+            bucket.Add(act);
+        }
+
         var results = new List<CaseRuleResult>();
+        var seenReceipts = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         foreach (var exp in expectedRows)
         {
             var groupLabel = $"{exp.Group ?? "?"} / {exp.Item ?? "?"} ({exp.Unit ?? "?"})";
@@ -550,12 +580,10 @@ public static class ScenarioRuleEngine
                 continue;
             }
 
-            var matchingActuals = actualRows
-                .Where(a =>
-                    string.Equals(a.Group, exp.Group, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(a.Item, exp.Item, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(a.Unit, exp.Unit, StringComparison.OrdinalIgnoreCase))
-                .ToList();
+            IReadOnlyList<GroupedRow> matchingActuals =
+                actualRowsByKey.TryGetValue((exp.Group, exp.Item, exp.Unit), out var matched)
+                    ? matched
+                    : [];
 
             var allIds = exp.EvidenceIds.Concat(matchingActuals.SelectMany(a => a.EvidenceIds)).ToList();
 
@@ -578,7 +606,7 @@ public static class ScenarioRuleEngine
             }
 
             // Deduplicate by receipt ID; detect conflicting duplicate receipt versions.
-            var seenReceipts = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+            seenReceipts.Clear();
             var conflictFound = false;
             decimal actualTotal = 0m;
 
@@ -665,7 +693,7 @@ public static class ScenarioRuleEngine
         List<Guid> EvidenceIds);
 
     private static List<GroupedRow> ExtractGroupedRows(
-        IReadOnlyList<CaseFieldEvidence> evidences,
+        EvidenceIndex evidenceIndex,
         string? role,
         string? groupKey,
         string? itemKey,
@@ -673,9 +701,29 @@ public static class ScenarioRuleEngine
         string? unitKey,
         string? receiptIdFieldKey)
     {
-        var roleItems = evidences
-            .Where(e => string.Equals(e.Role, role, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        var roleItems = evidenceIndex.GetByRole(role);
+        if (roleItems.Count == 0)
+        {
+            return [];
+        }
+
+        var headerFields = new Dictionary<(Guid DocumentId, string FieldKey), CaseFieldEvidence>(
+            DocumentFieldKeyComparer.Instance);
+        var docsWithPositiveRows = new HashSet<Guid>();
+        foreach (var item in roleItems)
+        {
+            if (item.RowIndex is null)
+            {
+                if (item.FieldKey is not null)
+                {
+                    headerFields.TryAdd((item.DocumentId, item.FieldKey), item);
+                }
+            }
+            else if (item.RowIndex > 0)
+            {
+                docsWithPositiveRows.Add(item.DocumentId);
+            }
+        }
 
         var groups = roleItems
             .GroupBy(e => (e.DocumentId, RowIndex: e.RowIndex ?? 0))
@@ -683,14 +731,32 @@ public static class ScenarioRuleEngine
             .ThenBy(g => g.Key.RowIndex);
 
         var rows = new List<GroupedRow>();
+        var rowFields = new Dictionary<string, CaseFieldEvidence>(StringComparer.OrdinalIgnoreCase);
         foreach (var g in groups)
         {
-            var list = g.ToList();
-            CaseFieldEvidence? Find(string? fieldKey) =>
-                string.IsNullOrWhiteSpace(fieldKey)
-                    ? null
-                    : list.FirstOrDefault(e => string.Equals(e.FieldKey, fieldKey, StringComparison.OrdinalIgnoreCase))
-                      ?? roleItems.FirstOrDefault(e => e.DocumentId == g.Key.DocumentId && e.RowIndex == null && string.Equals(e.FieldKey, fieldKey, StringComparison.OrdinalIgnoreCase));
+            rowFields.Clear();
+            foreach (var item in g)
+            {
+                if (item.FieldKey is not null)
+                {
+                    rowFields.TryAdd(item.FieldKey, item);
+                }
+            }
+
+            CaseFieldEvidence? Find(string? fieldKey)
+            {
+                if (string.IsNullOrWhiteSpace(fieldKey))
+                {
+                    return null;
+                }
+
+                if (rowFields.TryGetValue(fieldKey, out var rowMatch))
+                {
+                    return rowMatch;
+                }
+
+                return headerFields.GetValueOrDefault((g.Key.DocumentId, fieldKey));
+            }
 
             var grpEv = Find(groupKey);
             var itemEv = Find(itemKey);
@@ -699,7 +765,7 @@ public static class ScenarioRuleEngine
             var receiptEv = Find(receiptIdFieldKey);
 
             // Skip header-only rows if none of the item/quantity fields appear on this row index.
-            if (g.Key.RowIndex == 0 && itemEv is null && qtyEv is null && roleItems.Any(e => e.DocumentId == g.Key.DocumentId && e.RowIndex is > 0))
+            if (g.Key.RowIndex == 0 && itemEv is null && qtyEv is null && docsWithPositiveRows.Contains(g.Key.DocumentId))
             {
                 continue;
             }
@@ -724,14 +790,109 @@ public static class ScenarioRuleEngine
         return rows;
     }
 
-    private static CaseFieldEvidence? FindSingle(IReadOnlyList<CaseFieldEvidence> evidences, string? role, string? fieldKey) =>
-        evidences.FirstOrDefault(e =>
-            string.Equals(e.Role, role, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(e.FieldKey, fieldKey, StringComparison.OrdinalIgnoreCase));
+    private static CaseFieldEvidence? FindSingle(EvidenceIndex evidenceIndex, string? role, string? fieldKey) =>
+        evidenceIndex.FindSingle(role, fieldKey);
 
     private static string SerializeIds(params Guid?[] ids) =>
         JsonSerializer.Serialize(ids.Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToList());
 
     private static string SerializeIds(IEnumerable<Guid> ids) =>
         JsonSerializer.Serialize(ids.Distinct().ToList());
+
+    private sealed class EvidenceIndex
+    {
+        private readonly Dictionary<string, List<CaseFieldEvidence>> _byRole;
+        private readonly Dictionary<(string Role, string FieldKey), CaseFieldEvidence> _firstByRoleAndField;
+
+        private EvidenceIndex(
+            Dictionary<string, List<CaseFieldEvidence>> byRole,
+            Dictionary<(string Role, string FieldKey), CaseFieldEvidence> firstByRoleAndField)
+        {
+            _byRole = byRole;
+            _firstByRoleAndField = firstByRoleAndField;
+        }
+
+        public static EvidenceIndex Build(IReadOnlyList<CaseFieldEvidence> evidences)
+        {
+            var byRole = new Dictionary<string, List<CaseFieldEvidence>>(StringComparer.OrdinalIgnoreCase);
+            var firstByRoleAndField = new Dictionary<(string Role, string FieldKey), CaseFieldEvidence>(
+                RoleFieldKeyComparer.Instance);
+
+            foreach (var evidence in evidences)
+            {
+                if (evidence.Role is null)
+                {
+                    continue;
+                }
+
+                if (!byRole.TryGetValue(evidence.Role, out var bucket))
+                {
+                    bucket = [];
+                    byRole[evidence.Role] = bucket;
+                }
+
+                bucket.Add(evidence);
+
+                if (evidence.FieldKey is not null)
+                {
+                    firstByRoleAndField.TryAdd((evidence.Role, evidence.FieldKey), evidence);
+                }
+            }
+
+            return new EvidenceIndex(byRole, firstByRoleAndField);
+        }
+
+        public IReadOnlyList<CaseFieldEvidence> GetByRole(string? role) =>
+            role is not null && _byRole.TryGetValue(role, out var list) ? list : [];
+
+        public CaseFieldEvidence? FindSingle(string? role, string? fieldKey) =>
+            role is not null && fieldKey is not null &&
+            _firstByRoleAndField.TryGetValue((role, fieldKey), out var evidence)
+                ? evidence
+                : null;
+    }
+
+    private sealed class RoleFieldKeyComparer : IEqualityComparer<(string Role, string FieldKey)>
+    {
+        public static readonly RoleFieldKeyComparer Instance = new();
+
+        public bool Equals((string Role, string FieldKey) x, (string Role, string FieldKey) y) =>
+            StringComparer.OrdinalIgnoreCase.Equals(x.Role, y.Role) &&
+            StringComparer.OrdinalIgnoreCase.Equals(x.FieldKey, y.FieldKey);
+
+        public int GetHashCode((string Role, string FieldKey) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Role),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.FieldKey));
+    }
+
+    private sealed class DocumentFieldKeyComparer : IEqualityComparer<(Guid DocumentId, string FieldKey)>
+    {
+        public static readonly DocumentFieldKeyComparer Instance = new();
+
+        public bool Equals((Guid DocumentId, string FieldKey) x, (Guid DocumentId, string FieldKey) y) =>
+            x.DocumentId == y.DocumentId &&
+            StringComparer.OrdinalIgnoreCase.Equals(x.FieldKey, y.FieldKey);
+
+        public int GetHashCode((Guid DocumentId, string FieldKey) obj) =>
+            HashCode.Combine(
+                obj.DocumentId,
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.FieldKey));
+    }
+
+    private sealed class GroupItemUnitComparer : IEqualityComparer<(string Group, string Item, string Unit)>
+    {
+        public static readonly GroupItemUnitComparer Instance = new();
+
+        public bool Equals((string Group, string Item, string Unit) x, (string Group, string Item, string Unit) y) =>
+            StringComparer.OrdinalIgnoreCase.Equals(x.Group, y.Group) &&
+            StringComparer.OrdinalIgnoreCase.Equals(x.Item, y.Item) &&
+            StringComparer.OrdinalIgnoreCase.Equals(x.Unit, y.Unit);
+
+        public int GetHashCode((string Group, string Item, string Unit) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Group),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Item),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Unit));
+    }
 }
