@@ -740,8 +740,14 @@ api.MapPost("/documents/upload", async (
     });
 }).DisableAntiforgery();
 
-api.MapGet("/logs", async (AppDbContext db, int take = 100, CancellationToken ct = default) =>
+api.MapGet("/logs", async (HttpContext http, AppDbContext db, int take = 100, CancellationToken ct = default) =>
 {
+    var actor = GovernanceEndpoints.GetActor(http);
+    if (!AccessControlRules.CanReadAuditLogs(actor))
+    {
+        return Results.Forbid();
+    }
+
     var limit = Math.Clamp(take, 1, 500);
     var logs = await db.AuditLogs
         .AsNoTracking()

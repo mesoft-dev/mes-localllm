@@ -205,6 +205,11 @@ public static class SchemaUpgrade
 
     public static async Task ApplyAsync(AppDbContext db, CancellationToken cancellationToken = default)
     {
+        if (!db.Database.IsNpgsql())
+        {
+            return;
+        }
+
         foreach (var statement in Statements)
         {
             await db.Database.ExecuteSqlRawAsync(statement, cancellationToken);
