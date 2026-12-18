@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using MesLocalLlm.Agents.Clients;
 using MesLocalLlm.Agents.Models;
@@ -11,6 +12,7 @@ using MesLocalLlm.Infrastructure.Data;
 using Microsoft.Agents.AI;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace MesLocalLlm.Agents.Workflows;
 
@@ -24,8 +26,11 @@ public sealed class InsuranceDocumentWorkflow(
     ISettingsService settingsService,
     IPiiRedactor piiRedactor,
     ILlmChatClientFactory clientFactory,
-    ILogger<InsuranceDocumentWorkflow> logger) : IInsuranceAgentWorkflow
+    ILogger<InsuranceDocumentWorkflow> logger,
+    IOptions<LlmConcurrencyOptions>? concurrencyOptions = null) : IInsuranceAgentWorkflow
 {
+    private readonly int _maxConcurrentCalls =
+        (concurrencyOptions?.Value ?? new LlmConcurrencyOptions()).EffectiveMaxConcurrentCalls;
     private const string ClassifierInstructions = """
         You are the Document Classification Agent for MesGuard Sigorta A.S. (Turkish insurance).
         Analyze the extracted PDF text and return ONLY valid JSON matching this schema:
@@ -183,8 +188,8 @@ public sealed class InsuranceDocumentWorkflow(
                 name: "LocalClassifierAgent");
 
             var classificationPrompt = $"File: {document.FileName}\n\nDocument Text:\n<{tag}>\n{modelText}\n</{tag}>";
-            var (classStep, classRaw) = await ExecuteAgentStepAsync(
-                document,
+            var classResult = await ExecuteAgentStepAsync(
+                document.Id,
                 stepOrder: 1,
                 agent: classifierAgent,
                 prompt: classificationPrompt,
@@ -192,6 +197,14 @@ public sealed class InsuranceDocumentWorkflow(
                 modelName: settings.LocalLlmModel,
                 dataLeftNetwork: false,
                 cancellationToken);
+            document.AgentSteps.Add(classResult.Step);
+            if (classResult.Exception is not null)
+            {
+                ExceptionDispatchInfo.Throw(classResult.Exception);
+            }
+
+            var classStep = classResult.Step;
+            var classRaw = classResult.RawOutput;
 
             var classValidation = AgentOutputValidators.ValidateClassification(classRaw);
             classStep.OutputValid = classValidation.IsValid;
@@ -223,12 +236,8 @@ public sealed class InsuranceDocumentWorkflow(
             document.TotalAmountTry = facts.AmountTry ?? document.TotalAmountTry;
 
             // Agent 2: Local Compliance & Audit Agent (100% Local, Zero Data Egress)
-            // For multi-chunk documents (> 8,000 chars), evaluate every page group and merge findings by source pages (T2).
-            var auditorAgent = new ChatClientAgent(
-                localChatClient,
-                instructions: ComplianceAuditorInstructions,
-                name: "LocalComplianceAuditorAgent");
-
+            // For multi-chunk documents (> 8,000 chars), evaluate every page group under bounded concurrency
+            // and merge findings, step logs, and verdicts deterministically in chunk index order (T2).
             var isMultiChunk = chunks.Count > 1;
             var mergedFindings = new List<string>();
             var anyAuditValid = false;
@@ -238,34 +247,91 @@ public sealed class InsuranceDocumentWorkflow(
             var strictestRisk = RiskLevel.Low;
             var frontierRecommended = false;
             string? firstAuditSummary = null;
-            var stepCounter = 1;
 
-            foreach (var chunk in chunks)
+            var pageRangeLabels = new string[chunks.Count];
+            var chunkResults = new AgentStepExecutionResult?[chunks.Count];
+
+            using (var semaphore = new SemaphoreSlim(_maxConcurrentCalls, _maxConcurrentCalls))
             {
-                stepCounter++;
-                var pageRangeLabel = chunk.StartPage == chunk.EndPage
-                    ? $"Page {chunk.StartPage}"
-                    : $"Pages {chunk.StartPage}-{chunk.EndPage}";
+                var chunkTasks = new Task[chunks.Count];
 
-                var auditPrompt = $"""
-                    Prior Classification JSON:
-                    {classRaw}
+                for (var i = 0; i < chunks.Count; i++)
+                {
+                    var chunkIndex = i;
+                    var chunk = chunks[chunkIndex];
+                    var pageRangeLabel = chunk.StartPage == chunk.EndPage
+                        ? $"Page {chunk.StartPage}"
+                        : $"Pages {chunk.StartPage}-{chunk.EndPage}";
+                    pageRangeLabels[chunkIndex] = pageRangeLabel;
 
-                    {(isMultiChunk ? $"Section: {pageRangeLabel} (Chunk {chunk.ChunkIndex} of {chunks.Count})\n" : string.Empty)}Document Text:
-                    <{tag}>
-                    {chunk.Text}
-                    </{tag}>
-                    """;
+                    var auditPrompt = $"""
+                        Prior Classification JSON:
+                        {classRaw}
 
-                var (auditStep, chunkRaw) = await ExecuteAgentStepAsync(
-                    document,
-                    stepOrder: stepCounter,
-                    agent: auditorAgent,
-                    prompt: auditPrompt,
-                    target: ModelExecutionTarget.LocalLlm,
-                    modelName: settings.LocalLlmModel,
-                    dataLeftNetwork: false,
-                    cancellationToken);
+                        {(isMultiChunk ? $"Section: {pageRangeLabel} (Chunk {chunk.ChunkIndex} of {chunks.Count})\n" : string.Empty)}Document Text:
+                        <{tag}>
+                        {chunk.Text}
+                        </{tag}>
+                        """;
+
+                    chunkTasks[chunkIndex] = RunChunkAuditAsync(chunkIndex, auditPrompt);
+                }
+
+                try
+                {
+                    await Task.WhenAll(chunkTasks);
+                }
+                finally
+                {
+                    // Append all recorded AgentStepLogs sequentially on the workflow thread in exact StepOrder.
+                    for (var i = 0; i < chunkResults.Length; i++)
+                    {
+                        if (chunkResults[i] is { } completed)
+                        {
+                            document.AgentSteps.Add(completed.Step);
+                        }
+                    }
+                }
+
+                async Task RunChunkAuditAsync(int chunkIndex, string auditPrompt)
+                {
+                    await semaphore.WaitAsync(cancellationToken);
+                    try
+                    {
+                        var auditorAgent = new ChatClientAgent(
+                            localChatClient,
+                            instructions: ComplianceAuditorInstructions,
+                            name: "LocalComplianceAuditorAgent");
+
+                        chunkResults[chunkIndex] = await ExecuteAgentStepAsync(
+                            document.Id,
+                            stepOrder: 2 + chunkIndex,
+                            agent: auditorAgent,
+                            prompt: auditPrompt,
+                            target: ModelExecutionTarget.LocalLlm,
+                            modelName: settings.LocalLlmModel,
+                            dataLeftNetwork: false,
+                            cancellationToken);
+                    }
+                    finally
+                    {
+                        semaphore.Release();
+                    }
+                }
+            }
+
+            var firstChunkFailure = chunkResults.FirstOrDefault(r => r?.Exception is not null);
+            if (firstChunkFailure is not null)
+            {
+                ExceptionDispatchInfo.Throw(firstChunkFailure.Exception!);
+            }
+
+            for (var i = 0; i < chunks.Count; i++)
+            {
+                var result = chunkResults[i]!;
+                var pageRangeLabel = pageRangeLabels[i];
+                var auditStep = result.Step;
+                var chunkRaw = result.RawOutput;
 
                 auditRaw = chunkRaw;
                 var auditValidation = AgentOutputValidators.ValidateComplianceAudit(chunkRaw);
@@ -361,7 +427,7 @@ public sealed class InsuranceDocumentWorkflow(
                     appliedPolicy,
                     verdict,
                     auditRaw,
-                    stepOrder: stepCounter + 1,
+                    stepOrder: chunks.Count + 2,
                     cancellationToken);
             }
 
@@ -496,8 +562,8 @@ public sealed class InsuranceDocumentWorkflow(
                 dataLeftNetwork: true,
                 new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), contentDigest });
 
-            (frontierStep, frontierRaw) = await ExecuteAgentStepAsync(
-                document,
+            var frontierResult = await ExecuteAgentStepAsync(
+                document.Id,
                 stepOrder: stepOrder,
                 agent: frontierAgent,
                 prompt: frontierPrompt,
@@ -505,6 +571,14 @@ public sealed class InsuranceDocumentWorkflow(
                 modelName: settings.FrontierModel,
                 dataLeftNetwork: true,
                 cancellationToken);
+            document.AgentSteps.Add(frontierResult.Step);
+            if (frontierResult.Exception is not null)
+            {
+                ExceptionDispatchInfo.Throw(frontierResult.Exception);
+            }
+
+            frontierStep = frontierResult.Step;
+            frontierRaw = frontierResult.RawOutput;
         }
         catch (Exception ex)
         {
@@ -622,8 +696,13 @@ public sealed class InsuranceDocumentWorkflow(
         document.FindingsJson = JsonSerializer.Serialize(flags.Concat(findings));
     }
 
-    private static async Task<(AgentStepLog Step, string RawOutput)> ExecuteAgentStepAsync(
-        InsuranceDocument document,
+    private sealed record AgentStepExecutionResult(
+        AgentStepLog Step,
+        string RawOutput,
+        Exception? Exception);
+
+    private static async Task<AgentStepExecutionResult> ExecuteAgentStepAsync(
+        Guid documentId,
         int stepOrder,
         AIAgent agent,
         string prompt,
@@ -635,7 +714,7 @@ public sealed class InsuranceDocumentWorkflow(
         var sw = Stopwatch.StartNew();
         var step = new AgentStepLog
         {
-            InsuranceDocumentId = document.Id,
+            InsuranceDocumentId = documentId,
             StepOrder = stepOrder,
             AgentName = agent.Name ?? $"Agent-{stepOrder}",
             ExecutionTarget = target,
@@ -653,7 +732,7 @@ public sealed class InsuranceDocumentWorkflow(
             step.DurationMs = sw.ElapsedMilliseconds;
             step.Succeeded = true;
             step.OutputJson = rawText;
-            return (step, rawText);
+            return new AgentStepExecutionResult(step, rawText, null);
         }
         catch (Exception ex)
         {
@@ -663,11 +742,7 @@ public sealed class InsuranceDocumentWorkflow(
             step.OutputValid = false;
             step.ErrorMessage = ex.Message;
             step.OutputJson = JsonSerializer.Serialize(new { error = ex.Message });
-            throw;
-        }
-        finally
-        {
-            document.AgentSteps.Add(step);
+            return new AgentStepExecutionResult(step, string.Empty, ex);
         }
     }
 
