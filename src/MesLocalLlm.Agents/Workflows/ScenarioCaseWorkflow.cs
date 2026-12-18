@@ -36,6 +36,7 @@ public sealed partial class ScenarioCaseWorkflow(
         CancellationToken cancellationToken = default)
     {
         var reviewCase = await db.Cases
+            .AsSplitQuery()
             .Include(c => c.Documents.OrderBy(d => d.DisplayOrder))
             .ThenInclude(cd => cd.Document)
             .Include(c => c.FieldEvidences)
@@ -200,8 +201,7 @@ public sealed partial class ScenarioCaseWorkflow(
         }
 
         var reviewCase = await db.Cases
-            .Include(c => c.Documents.OrderBy(d => d.DisplayOrder))
-            .ThenInclude(cd => cd.Document)
+            .AsSplitQuery()
             .Include(c => c.FieldEvidences)
             .Include(c => c.RuleResults)
             .Include(c => c.FieldRevisions)

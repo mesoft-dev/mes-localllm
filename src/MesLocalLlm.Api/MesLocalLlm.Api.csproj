@@ -10,4 +10,8 @@
     <ProjectReference Include="..\MesLocalLlm.Infrastructure\MesLocalLlm.Infrastructure.csproj" />
     <ProjectReference Include="..\MesLocalLlm.Agents\MesLocalLlm.Agents.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MesLocalLlm.Tests" />
+  </ItemGroup>
 </Project>
