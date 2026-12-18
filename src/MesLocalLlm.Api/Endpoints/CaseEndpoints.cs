@@ -191,6 +191,12 @@ public static class CaseEndpoints
             ILoggerFactory loggerFactory,
             CancellationToken ct) =>
         {
+            var (actorCtx, authError) = await AuthorizeCaseWriteAsync(http, db, id, ct);
+            if (authError is not null)
+            {
+                return authError;
+            }
+
             var reviewCase = await db.Cases
                 .Include(c => c.Documents)
                 .FirstOrDefaultAsync(c => c.Id == id, ct);
@@ -298,6 +304,8 @@ public static class CaseEndpoints
             doc.ScenarioId = $"{scenario.Id}.{scenario.Version}";
             doc.Status = ProcessingStatus.Completed;
             doc.ProcessedAtUtc ??= DateTimeOffset.UtcNow;
+            doc.TeamId = reviewCase.TeamId;
+            doc.UploadedBy = GovernanceRules.Truncate(actorCtx!.Username, 64);
 
             var caseDoc = new CaseDocument
             {
@@ -309,7 +317,7 @@ public static class CaseEndpoints
             };
             db.CaseDocuments.Add(caseDoc);
 
-            var actor = http.User.Identity?.Name;
+            var actor = actorCtx.Username;
             db.AuditLogs.Add(new AuditLog
             {
                 DocumentId = doc.Id,
@@ -335,17 +343,19 @@ public static class CaseEndpoints
             IDocumentWorkflow workflow,
             CancellationToken ct) =>
         {
+            var (actorCtx, authError) = await AuthorizeCaseWriteAsync(http, db, id, ct);
+            if (authError is not null)
+            {
+                return authError;
+            }
+
             var hasDocs = await db.CaseDocuments.AsNoTracking().AnyAsync(cd => cd.CaseId == id, ct);
             if (!hasDocs)
             {
-                var exists = await db.Cases.AsNoTracking().AnyAsync(c => c.Id == id, ct);
-                return exists
-                    ? Results.BadRequest(new { error = "Attach at least one PDF document before starting analysis." })
-                    : Results.NotFound();
+                return Results.BadRequest(new { error = "Attach at least one PDF document before starting analysis." });
             }
 
-            var actor = http.User.Identity?.Name;
-            await workflow.AnalyzeCaseAsync(id, actor, CancellationToken.None);
+            await workflow.AnalyzeCaseAsync(id, actorCtx!.Username, CancellationToken.None);
             var detail = await BuildCaseDetailAsync(db, id, ct);
             return detail is null ? Results.NotFound() : Results.Ok(detail);
         });
@@ -359,12 +369,18 @@ public static class CaseEndpoints
             IDocumentWorkflow workflow,
             CancellationToken ct) =>
         {
+            var (actorCtx, authError) = await AuthorizeCaseWriteAsync(http, db, id, ct);
+            if (authError is not null)
+            {
+                return authError;
+            }
+
             if (string.IsNullOrWhiteSpace(req.Reason))
             {
                 return Results.BadRequest(new { error = "A reason is required to correct an extracted field." });
             }
 
-            var actor = http.User.Identity?.Name ?? "unknown";
+            var actor = actorCtx!.Username;
             try
             {
                 await workflow.CorrectFieldAndReevaluateAsync(
@@ -397,6 +413,12 @@ public static class CaseEndpoints
             AppDbContext db,
             CancellationToken ct) =>
         {
+            var (actorCtx, authError) = await AuthorizeCaseWriteAsync(http, db, id, ct);
+            if (authError is not null)
+            {
+                return authError;
+            }
+
             if (!Enum.TryParse<ReviewDecision>(req.Decision, true, out var decision) || !Enum.IsDefined(decision))
             {
                 return Results.BadRequest(new { error = "Decision must be Approved, Rejected or Pending." });
@@ -431,13 +453,7 @@ public static class CaseEndpoints
                 return Results.BadRequest(new { error = $"A written note is required to approve a case with '{reviewCase.EvaluationOutcome}' rule findings." });
             }
 
-            var actorCtx = GovernanceEndpoints.GetActor(http);
-            if (!AccessControlRules.CanWriteResource(actorCtx, reviewCase.TeamId))
-            {
-                return Results.Forbid();
-            }
-
-            var actor = actorCtx.Username;
+            var actor = actorCtx!.Username;
             var previous = reviewCase.ReviewDecision;
             if (decision == ReviewDecision.Approved)
             {
@@ -495,6 +511,32 @@ public static class CaseEndpoints
         });
     }
 
+    private static async Task<(ActorContext? Actor, IResult? Error)> AuthorizeCaseWriteAsync(
+        HttpContext http,
+        AppDbContext db,
+        Guid caseId,
+        CancellationToken ct)
+    {
+        var actor = GovernanceEndpoints.GetActor(http);
+        var teamId = await db.Cases
+            .AsNoTracking()
+            .Where(c => c.Id == caseId)
+            .Select(c => c.TeamId)
+            .FirstOrDefaultAsync(ct);
+
+        if (teamId is null)
+        {
+            return (null, Results.NotFound(new { error = "Case not found." }));
+        }
+
+        if (!AccessControlRules.CanWriteResource(actor, teamId))
+        {
+            return (null, Results.Forbid());
+        }
+
+        return (actor, null);
+    }
+
     private static async Task<CaseDetailDto?> BuildCaseDetailAsync(AppDbContext db, Guid id, CancellationToken ct)
     {
         var reviewCase = await db.Cases
@@ -503,7 +545,7 @@ public static class CaseEndpoints
             .ThenInclude(cd => cd.Document)
             .Include(c => c.FieldEvidences)
             .Include(c => c.RuleResults)
-            .Include(c => c.FieldRevisions.OrderByDescending(r => r.RevisedAtUtc))
+            .Include(c => c.FieldRevisions)
             .FirstOrDefaultAsync(c => c.Id == id, ct);
 
         if (reviewCase is null)
@@ -587,7 +629,9 @@ public static class CaseEndpoints
                     r.Unit,
                     ParseGuids(r.EvidenceIdsJson),
                     r.EvaluatedAtUtc)).ToList(),
-            reviewCase.FieldRevisions.Select(rev => new CaseFieldRevisionDto(
+            reviewCase.FieldRevisions
+                .OrderByDescending(rev => rev.RevisedAtUtc)
+                .Select(rev => new CaseFieldRevisionDto(
                 rev.Id,
                 rev.FieldEvidenceId,
                 rev.FieldKey,
