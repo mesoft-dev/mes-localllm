@@ -77,6 +77,28 @@ public sealed class AccountAndScanTests
     }
 
     [Fact]
+    public void LoginThrottle_ParallelAttemptsCannotPassTheLimit_WhenTheTableIsAtItsCap()
+    {
+        // The cap, sweep and eviction paths run inside the same lock: parallel bursts on several names
+        // that fill the table exactly must still each stop at the limit.
+        const int names = 8;
+        var throttle = new LoginThrottle(maxEntries: names);
+        var allowed = new int[names];
+
+        Parallel.For(0, names * 200, new ParallelOptions { MaxDegreeOfParallelism = 16 }, attempt =>
+        {
+            var name = attempt % names;
+            if (throttle.TryBeginAttempt($"user{name}", "10.0.0.1", out _))
+            {
+                Interlocked.Increment(ref allowed[name]);
+            }
+        });
+
+        Assert.All(allowed, count => Assert.Equal(LoginThrottle.MaxAttempts, count));
+        Assert.Equal(names, throttle.TrackedEntryCount);
+    }
+
+    [Fact]
     public void LoginThrottle_StartsCountingAgainWhenTheLockRunsOut()
     {
         var clock = new FakeClock();
