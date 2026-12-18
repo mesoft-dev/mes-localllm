@@ -578,24 +578,8 @@ api.MapGet("/documents/{id:guid}", async (Guid id, HttpContext http, AppDbContex
 });
 
 // The uploaded PDF, for comparing the AI's answer with the original.
-api.MapGet("/documents/{id:guid}/file", async (Guid id, HttpContext http, AppDbContext db, CancellationToken ct) =>
-{
-    var file = await db.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == id, ct);
-    var name = await db.Documents.AsNoTracking().Where(d => d.Id == id).Select(d => d.FileName).FirstOrDefaultAsync(ct);
-    if (file is null || name is null)
-    {
-        return Results.NotFound(new { error = "The original file is not stored. Documents uploaded before this feature have none." });
-    }
-
-    http.Response.Headers.XContentTypeOptions = "nosniff";
-    // Only the admin panel may show it in a frame.
-    http.Response.Headers.ContentSecurityPolicy = $"frame-ancestors {string.Join(' ', adminUiOrigins)}";
-    // filename* carries the real (often Turkish) name as UTF-8; filename is an ASCII fallback.
-    var disposition = new ContentDispositionHeaderValue("inline");
-    disposition.SetHttpFileName(name);
-    http.Response.Headers.ContentDisposition = disposition.ToString();
-    return Results.File(file.Content, "application/pdf");
-});
+api.MapGet("/documents/{id:guid}/file", (Guid id, HttpContext http, AppDbContext db, CancellationToken ct) =>
+    HandleDocumentFileDownloadAsync(id, http, db, adminUiOrigins, ct));
 
 api.MapPost("/documents/{id:guid}/review", async (Guid id, ReviewRequest req, HttpContext http, AppDbContext db, CancellationToken ct) =>
 {
@@ -1081,4 +1065,46 @@ static IReadOnlyList<string> ParseFindings(string findingsJson)
 sealed class StartupState
 {
     public volatile bool DatabaseReady;
+}
+
+public partial class Program
+{
+    public static async Task<IResult> HandleDocumentFileDownloadAsync(
+        Guid id,
+        HttpContext http,
+        AppDbContext db,
+        string[] adminUiOrigins,
+        CancellationToken ct)
+    {
+        var actor = GovernanceEndpoints.GetActor(http);
+        var doc = await db.Documents
+            .AsNoTracking()
+            .Where(d => d.Id == id)
+            .Select(d => new { d.FileName, d.TeamId })
+            .FirstOrDefaultAsync(ct);
+        if (doc is null)
+        {
+            return Results.NotFound(new { error = "The original file is not stored. Documents uploaded before this feature have none." });
+        }
+
+        if (!AccessControlRules.CanReadResource(actor, doc.TeamId))
+        {
+            return Results.Forbid();
+        }
+
+        var file = await db.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == id, ct);
+        if (file is null)
+        {
+            return Results.NotFound(new { error = "The original file is not stored. Documents uploaded before this feature have none." });
+        }
+
+        http.Response.Headers.XContentTypeOptions = "nosniff";
+        // Only the admin panel may show it in a frame.
+        http.Response.Headers.ContentSecurityPolicy = $"frame-ancestors {string.Join(' ', adminUiOrigins)}";
+        // filename* carries the real (often Turkish) name as UTF-8; filename is an ASCII fallback.
+        var disposition = new ContentDispositionHeaderValue("inline");
+        disposition.SetHttpFileName(doc.FileName);
+        http.Response.Headers.ContentDisposition = disposition.ToString();
+        return Results.File(file.Content, "application/pdf");
+    }
 }

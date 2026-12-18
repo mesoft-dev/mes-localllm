@@ -1,6 +1,12 @@
+using System.Security.Claims;
+using System.Text;
+using MesLocalLlm.Api.Endpoints;
 using MesLocalLlm.Core.Entities;
 using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Security;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace MesLocalLlm.Tests;
 
@@ -114,5 +120,180 @@ public sealed class GovernanceAndRbacTests
         Assert.Equal(ReviewDecision.Approved, reviewCase.ReviewDecision);
         Assert.Equal("expert1", reviewCase.FirstApprovedBy);
         Assert.Equal("expert2", reviewCase.ReviewedBy);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DocumentFileDownload_SpecialistInOtherTeam_Returns403_WithoutLeakingFileExistenceOrBytes(bool hasStoredFile)
+    {
+        using var testDb = new TestDatabase();
+        var docId = Guid.NewGuid();
+        var pdfBytes = Encoding.UTF8.GetBytes("%PDF-1.4\n%team-a-secret\n%%EOF");
+
+        await using (var seedDb = testDb.CreateContext())
+        {
+            seedDb.Documents.Add(new InsuranceDocument
+            {
+                Id = docId,
+                FileName = "team_a_claim.pdf",
+                TeamId = "team-a",
+                Sha256Hash = "hash-a"
+            });
+
+            if (hasStoredFile)
+            {
+                seedDb.DocumentFiles.Add(new DocumentFile
+                {
+                    DocumentId = docId,
+                    Content = pdfBytes
+                });
+            }
+
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using var db = testDb.CreateContext();
+        var (statusCode, contentType, body, _) = await ExecuteDocumentFileDownloadAsync(
+            docId,
+            username: "spec-b",
+            role: UserRole.Specialist,
+            teamId: "team-b",
+            db);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, statusCode);
+        Assert.Null(contentType);
+        Assert.Empty(body);
+    }
+
+    [Theory]
+    [InlineData(UserRole.Specialist, "team-a")]
+    [InlineData(UserRole.Admin, "team-b")]
+    [InlineData(UserRole.Auditor, "team-b")]
+    public async Task DocumentFileDownload_SameTeamSpecialistAdminAndAuditor_Returns200WithPdfBytes(
+        UserRole role,
+        string actorTeam)
+    {
+        using var testDb = new TestDatabase();
+        var docId = Guid.NewGuid();
+        var pdfBytes = Encoding.UTF8.GetBytes("%PDF-1.4\n%team-a-content\n%%EOF");
+
+        await using (var seedDb = testDb.CreateContext())
+        {
+            seedDb.Documents.Add(new InsuranceDocument
+            {
+                Id = docId,
+                FileName = "team_a_claim.pdf",
+                TeamId = "team-a",
+                Sha256Hash = "hash-a"
+            });
+            seedDb.DocumentFiles.Add(new DocumentFile
+            {
+                DocumentId = docId,
+                Content = pdfBytes
+            });
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using var db = testDb.CreateContext();
+        var (statusCode, contentType, body, headers) = await ExecuteDocumentFileDownloadAsync(
+            docId,
+            username: "authorized-user",
+            role: role,
+            teamId: actorTeam,
+            db);
+
+        Assert.Equal(StatusCodes.Status200OK, statusCode);
+        Assert.Equal("application/pdf", contentType);
+        Assert.Equal(pdfBytes, body);
+        Assert.Equal("nosniff", headers.XContentTypeOptions.ToString());
+        Assert.Contains("frame-ancestors", headers.ContentSecurityPolicy.ToString());
+        Assert.Contains("team_a_claim.pdf", headers.ContentDisposition.ToString());
+    }
+
+    [Fact]
+    public async Task DocumentFileDownload_AuthorizedCallerWithMissingFileOrDocument_Returns404()
+    {
+        using var testDb = new TestDatabase();
+        var docWithoutFileId = Guid.NewGuid();
+
+        await using (var seedDb = testDb.CreateContext())
+        {
+            seedDb.Documents.Add(new InsuranceDocument
+            {
+                Id = docWithoutFileId,
+                FileName = "legacy_claim.pdf",
+                TeamId = "team-a",
+                Sha256Hash = "hash-legacy"
+            });
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using var db = testDb.CreateContext();
+
+        var missingFileResult = await ExecuteDocumentFileDownloadAsync(
+            docWithoutFileId,
+            username: "spec-a",
+            role: UserRole.Specialist,
+            teamId: "team-a",
+            db);
+        Assert.Equal(StatusCodes.Status404NotFound, missingFileResult.StatusCode);
+
+        var missingDocResult = await ExecuteDocumentFileDownloadAsync(
+            Guid.NewGuid(),
+            username: "spec-a",
+            role: UserRole.Specialist,
+            teamId: "team-a",
+            db);
+        Assert.Equal(StatusCodes.Status404NotFound, missingDocResult.StatusCode);
+    }
+
+    private static async Task<(int StatusCode, string? ContentType, byte[] Body, IHeaderDictionary Headers)>
+        ExecuteDocumentFileDownloadAsync(
+            Guid docId,
+            string username,
+            UserRole role,
+            string teamId,
+            Infrastructure.Data.AppDbContext db)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services
+            .AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+            .AddCookie(options =>
+            {
+                options.Events.OnRedirectToAccessDenied = context =>
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return Task.CompletedTask;
+                };
+            });
+
+        await using var provider = services.BuildServiceProvider();
+        using var bodyStream = new MemoryStream();
+
+        var http = new DefaultHttpContext
+        {
+            RequestServices = provider,
+            User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim(ClaimTypes.Name, username),
+                    new Claim(ClaimTypes.Role, role.ToString()),
+                    new Claim(GovernanceEndpoints.TeamClaim, teamId)
+                ],
+                CookieAuthenticationDefaults.AuthenticationScheme))
+        };
+        http.Response.Body = bodyStream;
+
+        var result = await Program.HandleDocumentFileDownloadAsync(
+            docId,
+            http,
+            db,
+            ["http://localhost:5173", "http://localhost:3000"],
+            CancellationToken.None);
+
+        await result.ExecuteAsync(http);
+
+        return (http.Response.StatusCode, http.Response.ContentType, bodyStream.ToArray(), http.Response.Headers);
     }
 }
