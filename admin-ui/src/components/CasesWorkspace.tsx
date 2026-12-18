@@ -25,6 +25,8 @@ interface Props {
   onError: (err: unknown, fallback: string) => void;
 }
 
+const COMPACT_TARGET_CLASS = 'inline-flex min-h-6 min-w-6 items-center justify-center rounded';
+
 export function CasesWorkspace({ onError }: Props) {
   const [scenarios, setScenarios] = useState<ScenarioSummary[]>([]);
   const [cases, setCases] = useState<CaseListItem[]>([]);
@@ -453,7 +455,7 @@ export function CasesWorkspace({ onError }: Props) {
                     <button
                       type="button"
                       onClick={() => setFocusedEvidence(null)}
-                      className="text-xs text-slate-400 hover:text-white"
+                      className={`${COMPACT_TARGET_CLASS} px-2 py-1 text-xs text-slate-400 hover:text-white`}
                     >
                       Close preview
                     </button>
@@ -499,13 +501,13 @@ export function CasesWorkspace({ onError }: Props) {
                               {columns.map((col) => {
                                 const cell = evs.find((e) => (e.rowIndex ?? 0) === rowIdx && e.fieldKey === col.key);
                                 return (
-                                  <td key={col.key} data-label={col.label} className="px-3 py-2 text-slate-200">
+                                  <td key={col.key} data-label={col.label} className="px-3 py-1.5 text-slate-200">
                                     {cell ? (
-                                      <div className="flex items-center gap-1.5">
+                                      <div className="inline-flex flex-wrap items-center gap-1.5">
                                         <button
                                           type="button"
                                           onClick={() => setFocusedEvidence(cell)}
-                                          className="underline decoration-slate-600 hover:text-sky-300"
+                                          className={`${COMPACT_TARGET_CLASS} px-1.5 py-1 text-left underline decoration-slate-600 hover:text-sky-300`}
                                         >
                                           {cell.rawValue ?? '—'}
                                         </button>
@@ -513,7 +515,7 @@ export function CasesWorkspace({ onError }: Props) {
                                           type="button"
                                           aria-label={`Correct ${col.label} row ${rowIdx}`}
                                           onClick={() => startEdit(cell)}
-                                          className="text-slate-500 hover:text-emerald-300"
+                                          className={`${COMPACT_TARGET_CLASS} shrink-0 p-1.5 text-slate-500 hover:text-emerald-300`}
                                         >
                                           <Edit3 className="h-3 w-3" />
                                         </button>
@@ -548,14 +550,14 @@ export function CasesWorkspace({ onError }: Props) {
                             <button
                               type="button"
                               onClick={() => setFocusedEvidence(ev)}
-                              className="text-sky-400 hover:underline"
+                              className={`${COMPACT_TARGET_CLASS} px-1.5 py-1 text-sky-400 hover:underline`}
                             >
                               p.{ev.pageNumber}
                             </button>
                             <button
                               type="button"
                               onClick={() => startEdit(ev)}
-                              className="inline-flex items-center gap-1 text-slate-400 hover:text-emerald-300"
+                              className={`${COMPACT_TARGET_CLASS} gap-1 px-1.5 py-1 text-slate-400 hover:text-emerald-300`}
                             >
                               <Edit3 className="h-3 w-3" /> Edit
                             </button>
