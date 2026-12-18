@@ -185,23 +185,30 @@ async Task<bool> TryPrepareDatabaseAsync(WebApplication host, DateTimeOffset sta
     try
     {
         await db.Database.EnsureCreatedAsync();
-        await SchemaUpgrade.ApplyAsync(db);
+        var isPostgres = db.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true;
+        if (isPostgres)
+        {
+            await SchemaUpgrade.ApplyAsync(db);
+        }
         // Create the settings row now so parallel first requests do not race to insert it.
         await scope.ServiceProvider.GetRequiredService<ISettingsService>().GetSettingsAsync();
         // Only mark orphaned non-queued documents as failed; documents with a persistent job in T1
         // will be reclaimed safely by DocumentProcessingWorker once their lease expires.
-        var queuedDocIds = await db.ProcessingJobs
-            .AsNoTracking()
-            .Where(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Claimed)
-            .Select(j => j.DocumentId)
-            .ToListAsync();
-        await db.Documents
-            .Where(d => (d.Status == ProcessingStatus.Queued || d.Status == ProcessingStatus.Processing)
-                        && d.UploadedAtUtc < startedAt
-                        && !queuedDocIds.Contains(d.Id))
-            .ExecuteUpdateAsync(set => set
-                .SetProperty(d => d.Status, ProcessingStatus.Failed)
-                .SetProperty(d => d.Summary, "Processing was interrupted. Upload the document again."));
+        if (isPostgres)
+        {
+            var queuedDocIds = await db.ProcessingJobs
+                .AsNoTracking()
+                .Where(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Claimed)
+                .Select(j => j.DocumentId)
+                .ToListAsync();
+            await db.Documents
+                .Where(d => (d.Status == ProcessingStatus.Queued || d.Status == ProcessingStatus.Processing)
+                            && d.UploadedAtUtc < startedAt
+                            && !queuedDocIds.Contains(d.Id))
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(d => d.Status, ProcessingStatus.Failed)
+                    .SetProperty(d => d.Summary, "Processing was interrupted. Upload the document again."));
+        }
         startup.DatabaseReady = true;
         return true;
     }
@@ -739,12 +746,19 @@ api.MapDelete("/documents/{id:guid}", async (
 
 api.MapPost("/documents/upload", async (
     HttpRequest request,
+    HttpContext http,
     IPdfTextExtractor pdfExtractor,
     IOcrService ocr,
     IDocumentUploadRegistrationService registrationService,
     IInsuranceAgentWorkflow workflow,
     CancellationToken ct) =>
 {
+    var actor = GovernanceEndpoints.GetActor(http);
+    if (actor.Role == UserRole.Auditor)
+    {
+        return Results.Forbid();
+    }
+
     if (!request.HasFormContentType)
     {
         return Results.BadRequest(new { error = "Expected multipart/form-data with a PDF file." });
@@ -855,12 +869,19 @@ api.MapPost("/documents/upload", async (
             OcrPages: ocrPages,
             UnreadPages: blankPages.Count - ocrPages,
             PdfBytes: bytes,
-            IdempotencyKey: idempotencyKey),
+            IdempotencyKey: idempotencyKey,
+            TeamId: actor.TeamId,
+            UploadedBy: actor.Username),
         ct);
 
     if (registration.IsIdempotentReplay)
     {
         var existing = registration.Document;
+        if (!AccessControlRules.CanReadResource(actor, existing.TeamId))
+        {
+            return Results.Forbid();
+        }
+
         return Results.Ok(new
         {
             existing.Id,
@@ -1082,3 +1103,5 @@ sealed class StartupState
 {
     public volatile bool DatabaseReady;
 }
+
+public partial class Program;

@@ -20,7 +20,9 @@ public sealed record DocumentUploadRegistrationRequest(
     int UnreadPages,
     byte[] PdfBytes,
     string? IdempotencyKey,
-    DateTimeOffset? UploadedAtUtc = null);
+    DateTimeOffset? UploadedAtUtc = null,
+    string TeamId = "default",
+    string? UploadedBy = null);
 
 public sealed record DocumentUploadRegistrationResult(
     InsuranceDocument Document,
@@ -151,7 +153,9 @@ public sealed class DocumentUploadRegistrationService(
                 IdempotencyKey = normalizedKey,
                 DuplicateOfId = duplicateOfId,
                 DuplicateOfFileName = duplicateOfFileName,
-                DuplicateOfUploadedAtUtc = duplicateOfUploadedAtUtc
+                DuplicateOfUploadedAtUtc = duplicateOfUploadedAtUtc,
+                TeamId = string.IsNullOrWhiteSpace(request.TeamId) ? "default" : GovernanceRules.Truncate(request.TeamId.Trim(), 64)!,
+                UploadedBy = GovernanceRules.Truncate(request.UploadedBy, 64)
             };
 
             db.Documents.Add(doc);
