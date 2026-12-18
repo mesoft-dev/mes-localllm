@@ -316,16 +316,14 @@ public static class GovernanceEndpoints
                     OcrPages: ocrPages,
                     UnreadPages: blankPages.Count - ocrPages,
                     PdfBytes: bytes,
-                    IdempotencyKey: idempotencyKey),
+                    IdempotencyKey: idempotencyKey,
+                    TeamId: actor.TeamId,
+                    UploadedBy: actor.Username),
                 ct);
 
-            var doc = await db.Documents.FirstAsync(d => d.Id == registration.Document.Id, ct);
+            var doc = registration.Document;
             if (!registration.IsIdempotentReplay)
             {
-                doc.TeamId = actor.TeamId;
-                doc.UploadedBy = actor.Username;
-                await db.SaveChangesAsync(ct);
-
                 var job = await jobQueue.EnqueueAsync(doc.Id, requestFrontier, overridePolicy, ct);
                 return Results.Accepted($"/api/jobs/{job.Id}", new
                 {
@@ -334,6 +332,11 @@ public static class GovernanceEndpoints
                     status = job.Status.ToString(),
                     stage = job.Stage
                 });
+            }
+
+            if (!AccessControlRules.CanReadResource(actor, doc.TeamId))
+            {
+                return Results.Forbid();
             }
 
             var existingJob = await db.ProcessingJobs

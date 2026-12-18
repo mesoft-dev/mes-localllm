@@ -568,12 +568,19 @@ api.MapDelete("/documents/{id:guid}", async (
 
 api.MapPost("/documents/upload", async (
     HttpRequest request,
+    HttpContext http,
     IPdfTextExtractor pdfExtractor,
     IOcrService ocr,
     IDocumentUploadRegistrationService registrationService,
     IInsuranceAgentWorkflow workflow,
     CancellationToken ct) =>
 {
+    var actor = GovernanceEndpoints.GetActor(http);
+    if (actor.Role == UserRole.Auditor)
+    {
+        return Results.Forbid();
+    }
+
     if (!request.HasFormContentType)
     {
         return Results.BadRequest(new { error = "Expected multipart/form-data with a PDF file." });
@@ -684,12 +691,19 @@ api.MapPost("/documents/upload", async (
             OcrPages: ocrPages,
             UnreadPages: blankPages.Count - ocrPages,
             PdfBytes: bytes,
-            IdempotencyKey: idempotencyKey),
+            IdempotencyKey: idempotencyKey,
+            TeamId: actor.TeamId,
+            UploadedBy: actor.Username),
         ct);
 
     if (registration.IsIdempotentReplay)
     {
         var existing = registration.Document;
+        if (!AccessControlRules.CanReadResource(actor, existing.TeamId))
+        {
+            return Results.Forbid();
+        }
+
         return Results.Ok(new
         {
             existing.Id,
