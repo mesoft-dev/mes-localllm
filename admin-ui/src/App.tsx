@@ -30,6 +30,7 @@ import { DocumentDetailDialog } from './components/DocumentDetailDialog';
 import { LoginScreen } from './components/LoginScreen';
 import { AccountSection } from './components/AccountSection';
 import { CasesWorkspace } from './components/CasesWorkspace';
+import { PageShell } from './components/PageShell';
 import { EMPTY_FILTERS, reviewDecisionLabel, statusOrVerdictLabel } from './documentFilters';
 import { createLatestOnly } from './latestOnly';
 
@@ -333,60 +334,62 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   // An upload may tighten the default policy, never loosen it.
   const maxPolicyIndex = settings ? POLICY_OPTIONS.indexOf(normalizePolicy(settings.defaultEgressPolicy)) : 0;
 
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800 bg-slate-900/70 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
-              <ShieldCheck className="h-6 w-6" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold tracking-tight text-white">MesGuard Local LLM</h1>
-              <p className="text-xs text-slate-400">
-                On-Premise Insurance Document AI · LoRA + Microsoft Agent Framework ·{' '}
-                <a
-                  href="https://mesoft.dev"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-emerald-400 hover:underline"
-                >
-                  mesoft.dev
-                </a>
-              </p>
-            </div>
+  const header = (
+    <header className="border-b border-slate-800 bg-slate-900/70 backdrop-blur">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
+            <ShieldCheck className="h-6 w-6" />
           </div>
-
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
-              <Lock className="h-3.5 w-3.5" />
-              Default Policy: {settings ? normalizePolicy(settings.defaultEgressPolicy) : 'unknown'}
-            </span>
-            <button
-              type="button"
-              onClick={() => void loadAll()}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
-            <span className="text-xs text-slate-400">
-              Signed in as <span className="text-slate-200">{username}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => void handleSignOut()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Sign out
-            </button>
+          <div>
+            <h1 className="text-lg font-bold tracking-tight text-white">MesGuard Local LLM</h1>
+            <p className="text-xs text-slate-400">
+              On-Premise Insurance Document AI · LoRA + Microsoft Agent Framework ·{' '}
+              <a
+                href="https://mesoft.dev"
+                target="_blank"
+                rel="noreferrer"
+                className="text-emerald-400 hover:underline"
+              >
+                mesoft.dev
+              </a>
+            </p>
           </div>
         </div>
-      </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-6 py-6">
+        <div className="flex items-center gap-3">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
+            <Lock className="h-3.5 w-3.5" />
+            Default Policy: {settings ? normalizePolicy(settings.defaultEgressPolicy) : 'unknown'}
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+          <span className="text-xs text-slate-400">
+            Signed in as <span className="text-slate-200">{username}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Sign out
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+
+  return (
+    <>
+      <PageShell variant="workspace" header={header}>
         {error && (
           <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
             <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
@@ -402,7 +405,10 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
         )}
 
         {/* KPI Cards */}
-        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <section aria-labelledby="kpi-summary-heading" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <h2 id="kpi-summary-heading" className="sr-only">
+            Key performance overview
+          </h2>
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
             <p className="text-xs font-medium text-slate-400">Total Documents</p>
             <p className="mt-2 text-3xl font-bold text-white">{summary?.totalDocuments ?? '—'}</p>
@@ -431,7 +437,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
         </section>
 
         {/* Navigation Tabs */}
-        <nav className="flex flex-wrap gap-2 border-b border-slate-800 pb-2">
+        <nav aria-label="Workspace sections" className="flex flex-wrap gap-2 border-b border-slate-800 pb-2">
           <button
             type="button"
             onClick={() => setActiveTab('cases')}
@@ -484,10 +490,14 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
         {/* Tab 1: Documents & Upload */}
         {activeTab === 'documents' && (
           <div className="space-y-6">
-            <form
-              onSubmit={handleUpload}
+            <section
+              aria-labelledby="upload-document-heading"
               className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
             >
+              <h2 id="upload-document-heading" className="mb-4 text-base font-semibold text-white">
+                Upload Document
+              </h2>
+              <form onSubmit={handleUpload}>
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div className="min-w-[240px] flex-1">
                   <label htmlFor="pdf-file" className="block text-xs font-semibold text-slate-300">
@@ -560,9 +570,16 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   loads.
                 </p>
               )}
-            </form>
+              </form>
+            </section>
 
-            <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+            <section
+              aria-labelledby="documents-list-heading"
+              className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
+            >
+              <h2 id="documents-list-heading" className="mb-4 text-base font-semibold text-white">
+                Processed Documents
+              </h2>
               <div role="search" className="mb-4 flex flex-wrap items-end gap-3">
                 <div className="min-w-[220px] flex-1">
                   <label htmlFor="doc-search" className="block text-xs font-semibold text-slate-300">
@@ -809,7 +826,13 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
 
         {/* Tab 2: Audit Logs */}
         {activeTab === 'logs' && (
-          <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+          <section
+            aria-labelledby="audit-logs-heading"
+            className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
+          >
+            <h2 id="audit-logs-heading" className="mb-4 text-base font-semibold text-white">
+              Audit &amp; Egress Logs
+            </h2>
             <div tabIndex={0} role="region" aria-labelledby="audit-logs-caption" className="table-wrapper">
               <table className="responsive-table text-left text-sm">
                 <caption id="audit-logs-caption" className="mb-3 text-left text-sm font-semibold text-slate-200">
@@ -869,8 +892,13 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
             }}
             className="grid gap-6 lg:grid-cols-2"
           >
-            <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
-              <h2 className="text-base font-semibold text-white">Local On-Premise LLM (LoRA)</h2>
+            <section
+              aria-labelledby="local-llm-settings-heading"
+              className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6"
+            >
+              <h2 id="local-llm-settings-heading" className="text-base font-semibold text-white">
+                Local On-Premise LLM (LoRA)
+              </h2>
               <p className="text-xs text-slate-400">
                 All default document classification & compliance auditing runs here with zero external network calls.
               </p>
@@ -920,9 +948,14 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
               </div>
             </section>
 
-            <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+            <section
+              aria-labelledby="frontier-settings-heading"
+              className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6"
+            >
               <div className="flex items-center justify-between">
-                <h2 className="text-base font-semibold text-white">Optional Frontier Model Escalation</h2>
+                <h2 id="frontier-settings-heading" className="text-base font-semibold text-white">
+                  Optional Frontier Model Escalation
+                </h2>
                 <label className="inline-flex items-center gap-2 text-xs text-slate-300">
                   <input
                     type="checkbox"
@@ -998,7 +1031,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
           <AccountSection username={username} onSessionEnded={() => onSignedOutRef.current()} />
           </div>
         )}
-      </main>
+      </PageShell>
 
       <DocumentDetailDialog
         document={selectedDoc}
@@ -1006,7 +1039,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
         onReview={handleReview}
         onDelete={handleDelete}
       />
-    </div>
+    </>
   );
 }
 
@@ -1029,8 +1062,9 @@ export default function App() {
 
   if (problem) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-slate-100">
+      <PageShell variant="centered">
         <div className="max-w-md space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-center">
+          <h1 className="text-lg font-bold text-white">MesGuard Local LLM</h1>
           <p role="alert" className="text-sm text-rose-200">
             {problem}
           </p>
@@ -1042,12 +1076,21 @@ export default function App() {
             Try again
           </button>
         </div>
-      </div>
+      </PageShell>
     );
   }
 
   if (!auth) {
-    return <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">Loading…</div>;
+    return (
+      <PageShell variant="centered">
+        <div className="space-y-2 text-center">
+          <h1 className="sr-only">MesGuard Local LLM</h1>
+          <p role="status" className="text-sm text-slate-400">
+            Loading…
+          </p>
+        </div>
+      </PageShell>
+    );
   }
 
   if (!auth.authenticated) {

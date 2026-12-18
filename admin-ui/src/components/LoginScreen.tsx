@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { api } from '../api';
+import { PageShell } from './PageShell';
 
 interface Props {
   /** True until the first account exists: the person creates it instead of signing in. */
@@ -36,7 +37,7 @@ export function LoginScreen({ setupRequired, onSignedIn }: Props) {
   const field = 'mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white';
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-slate-100">
+    <PageShell variant="centered">
       <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
@@ -114,6 +115,6 @@ export function LoginScreen({ setupRequired, onSignedIn }: Props) {
           {busy ? 'Please wait…' : setupRequired ? 'Create account' : 'Sign in'}
         </button>
       </form>
-    </div>
+    </PageShell>
   );
 }

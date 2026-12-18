@@ -276,8 +276,11 @@ export function CasesWorkspace({ onError }: Props) {
 
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left: Cases List */}
-        <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 lg:col-span-4">
-          <h2 className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
+        <section
+          aria-labelledby="review-cases-heading"
+          className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 lg:col-span-4"
+        >
+          <h2 id="review-cases-heading" className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
             Review Cases ({cases.length})
           </h2>
           {cases.length === 0 ? (
@@ -319,9 +322,15 @@ export function CasesWorkspace({ onError }: Props) {
         </section>
 
         {/* Right: Active Case Workspace */}
-        <section className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-8">
+        <section
+          aria-labelledby="active-case-heading"
+          className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-8"
+        >
           {!selectedCase ? (
             <div className="py-16 text-center text-sm text-slate-500">
+              <h2 id="active-case-heading" className="sr-only">
+                Case workspace
+              </h2>
               Select a case on the left or create a new one to attach PDFs, run deterministic rules, inspect source pages,
               and record corrections.
             </div>
@@ -329,7 +338,9 @@ export function CasesWorkspace({ onError }: Props) {
             <>
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
                 <div>
-                  <h2 className="text-lg font-bold text-white">{selectedCase.title}</h2>
+                  <h2 id="active-case-heading" className="text-lg font-bold text-white">
+                    {selectedCase.title}
+                  </h2>
                   <p className="mt-1 text-xs text-slate-400">
                     Scenario: <span className="font-mono text-slate-200">{selectedCase.scenarioId}@{selectedCase.scenarioVersion}</span> ·
                     Processing: <span className="text-slate-200">{selectedCase.processingStatus}</span> ·
