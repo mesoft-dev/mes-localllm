@@ -494,6 +494,8 @@ export function DocumentDetailDialog({
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
+                      aria-expanded={showPdf}
+                      aria-controls="original-pdf-preview"
                       onClick={() => setShowPdf((v) => !v)}
                       className="ui-btn-outline rounded-lg px-3 py-1 text-xs font-medium"
                     >
@@ -509,11 +511,13 @@ export function DocumentDetailDialog({
                     </a>
                   </div>
                   {showPdf && (
-                    <iframe
-                      src={api.documentFileUrl(document.id)}
-                      title={`Original PDF: ${document.fileName}`}
-                      className="mt-3 h-[28rem] w-full rounded-lg border border-slate-700 bg-white"
-                    />
+                    <div id="original-pdf-preview" className="mt-3">
+                      <iframe
+                        src={api.documentFileUrl(document.id)}
+                        title={`Original PDF: ${document.fileName}`}
+                        className="h-[28rem] w-full rounded-lg border border-slate-700 bg-white"
+                      />
+                    </div>
                   )}
                 </>
               ) : (

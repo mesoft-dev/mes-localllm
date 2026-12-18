@@ -360,32 +360,45 @@ export function CasesWorkspace({ onError }: Props) {
             </p>
           ) : (
             <ul className="space-y-2">
-              {cases.map((c) => (
-                <li key={c.id}>
-                  <button
-                    type="button"
-                    onClick={() => void handleSelectCase(c.id)}
-                    className={`ui-card-selectable w-full rounded-xl p-3 text-left ${
-                      selectedCase?.id === c.id ? 'ui-card-selectable-active' : ''
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-sm font-semibold text-white">{c.title}</span>
-                      {outcomeBadge(c.evaluationOutcome)}
-                    </div>
-                    <p className="mt-1 font-mono text-[11px] text-slate-400">
-                      {c.scenarioId}@{c.scenarioVersion} · {c.documentCount} doc(s)
-                    </p>
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                      <span>Status: {c.processingStatus}</span>
-                      <span>·</span>
-                      <span>Decision: {c.reviewDecision}</span>
-                      {c.mismatchCount > 0 && <span className="text-rose-300">· {c.mismatchCount} mismatch</span>}
-                      {c.unknownCount > 0 && <span className="text-amber-300">· {c.unknownCount} unknown</span>}
-                    </div>
-                  </button>
-                </li>
-              ))}
+              {cases.map((c) => {
+                const isSelected = selectedCase?.id === c.id;
+                return (
+                  <li key={c.id}>
+                    <button
+                      type="button"
+                      aria-current={isSelected ? 'true' : undefined}
+                      onClick={() => void handleSelectCase(c.id)}
+                      className={`ui-card-selectable w-full rounded-xl p-3 text-left transition ${
+                        isSelected
+                          ? 'ui-card-selectable-active border-l-4 border-l-emerald-400'
+                          : ''
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-semibold text-white">{c.title}</span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {isSelected && (
+                            <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-200 uppercase ring-1 ring-emerald-400/40">
+                              Selected
+                            </span>
+                          )}
+                          {outcomeBadge(c.evaluationOutcome)}
+                        </div>
+                      </div>
+                      <p className="mt-1 font-mono text-[11px] text-slate-400">
+                        {c.scenarioId}@{c.scenarioVersion} · {c.documentCount} doc(s)
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                        <span>Status: {c.processingStatus}</span>
+                        <span>·</span>
+                        <span>Decision: {c.reviewDecision}</span>
+                        {c.mismatchCount > 0 && <span className="text-rose-300">· {c.mismatchCount} mismatch</span>}
+                        {c.unknownCount > 0 && <span className="text-amber-300">· {c.unknownCount} unknown</span>}
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>

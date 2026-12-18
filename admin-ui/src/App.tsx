@@ -33,6 +33,7 @@ import { ResponsiveDataTable } from './components/ResponsiveDataTable';
 import { PageShell } from './components/PageShell';
 import { LiveAnnouncerProvider, useLiveAnnouncer } from './components/LiveAnnouncer';
 import { StatusBanner } from './components/StatusBanner';
+import { Tabs, TabPanel, type TabItem } from './components/Tabs';
 import { EMPTY_FILTERS, reviewDecisionLabel, statusOrVerdictLabel } from './documentFilters';
 import { pickPostDeleteTargetId } from './focusRestore';
 import { createLatestOnly } from './latestOnly';
@@ -40,6 +41,13 @@ import { loadAuditLogs } from './auditLogs';
 import { formatDocumentResultsAnnouncement } from './liveAnnouncerQueue';
 
 type Tab = 'cases' | 'documents' | 'logs' | 'settings';
+
+const PRIMARY_TABS: readonly TabItem<Tab>[] = [
+  { id: 'cases', label: 'Cases & Scenarios', icon: <Layers className="h-4 w-4" aria-hidden="true" /> },
+  { id: 'documents', label: 'Documents & Upload', icon: <FileText className="h-4 w-4" aria-hidden="true" /> },
+  { id: 'logs', label: 'Audit & Egress Logs', icon: <Activity className="h-4 w-4" aria-hidden="true" /> },
+  { id: 'settings', label: 'LLM & Privacy Settings', icon: <Settings className="h-4 w-4" aria-hidden="true" /> }
+];
 
 const POLICY_OPTIONS: DataEgressPolicy[] = ['LocalOnly', 'RedactedFrontier', 'AllowFrontier'];
 
@@ -411,7 +419,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                 href="https://mesoft.dev"
                 target="_blank"
                 rel="noreferrer"
-                className="text-emerald-400 hover:underline"
+                className="text-emerald-400 underline underline-offset-2 hover:text-emerald-300"
               >
                 mesoft.dev
               </a>
@@ -489,59 +497,21 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
         </section>
 
         {/* Navigation Tabs */}
-        <nav aria-label="Workspace sections" className="flex flex-wrap gap-2 border-b border-slate-800 pb-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('cases')}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === 'cases'
-                ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
-                : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <Layers className="h-4 w-4" /> Cases &amp; Scenarios
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('documents')}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === 'documents'
-                ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
-                : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <FileText className="h-4 w-4" /> Documents & Upload
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('logs')}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === 'logs'
-                ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
-                : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <Activity className="h-4 w-4" /> Audit & Egress Logs
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('settings')}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === 'settings'
-                ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
-                : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <Settings className="h-4 w-4" /> LLM & Privacy Settings
-          </button>
-        </nav>
+        <Tabs
+          items={PRIMARY_TABS}
+          activeId={activeTab}
+          onChange={setActiveTab}
+          ariaLabel="Admin views"
+          idPrefix="admin-nav"
+        />
 
         {/* Tab 0: Multi-Scenario Review Cases (Ü4) */}
-        {activeTab === 'cases' && <CasesWorkspace onError={fail} />}
+        <TabPanel id="cases" activeId={activeTab} idPrefix="admin-nav">
+          <CasesWorkspace onError={fail} />
+        </TabPanel>
 
         {/* Tab 1: Documents & Upload */}
-        {activeTab === 'documents' && (
-          <div className="space-y-6">
+        <TabPanel id="documents" activeId={activeTab} idPrefix="admin-nav" className="space-y-6">
             <section
               aria-labelledby="upload-document-heading"
               className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
@@ -864,11 +834,10 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                 </div>
               )}
             </section>
-          </div>
-        )}
+        </TabPanel>
 
         {/* Tab 2: Audit Logs */}
-        {activeTab === 'logs' && (
+        <TabPanel id="logs" activeId={activeTab} idPrefix="admin-nav">
           <section
             aria-labelledby="audit-logs-heading"
             className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
@@ -927,11 +896,10 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
             </ResponsiveDataTable>
             )}
           </section>
-        )}
+        </TabPanel>
 
         {/* Tab 3: Settings */}
-        {activeTab === 'settings' && (
-          <div className="space-y-6">
+        <TabPanel id="settings" activeId={activeTab} idPrefix="admin-nav" className="space-y-6">
           <form
             onSubmit={handleSaveSettings}
             onChange={() => {
@@ -1077,8 +1045,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
             </section>
           </form>
           <AccountSection username={username} onSessionEnded={() => onSignedOutRef.current()} />
-          </div>
-        )}
+        </TabPanel>
       </PageShell>
 
       <DocumentDetailDialog
