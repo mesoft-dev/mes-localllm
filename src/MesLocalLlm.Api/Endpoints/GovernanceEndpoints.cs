@@ -15,7 +15,7 @@ namespace MesLocalLlm.Api.Endpoints;
 public sealed record CreateUserRequest(string Username, string Password, string Role, string? TeamId);
 public sealed record LegalHoldRequest(bool Hold, string? Reason);
 public sealed record RetentionRunRequest(bool DryRun = true);
-public sealed record FrontierApprovalRequest(string ContentDigest, string PolicyVersion);
+public sealed record FrontierApprovalRequest(string ContentDigest, string PolicyVersion, string? EgressPolicy = null);
 public sealed record UpdateRetentionPolicyRequest(
     int PdfRetentionDays,
     int ExtractedTextRetentionDays,
@@ -254,7 +254,7 @@ public static class GovernanceEndpoints
                 return Results.BadRequest(new { error = "A valid .pdf file is required." });
             }
 
-            var requestFrontier = bool.TryParse(form["requestFrontierEscalation"], out var rf) && rf;
+            // G2: Upload-time Frontier escalation is ignored; external dispatch requires explicit preview and approval via /api/documents/{id}/frontier-escalate.
             DataEgressPolicy? overridePolicy = null;
             string? policyText = form["egressPolicy"];
             if (!string.IsNullOrWhiteSpace(policyText))
@@ -326,7 +326,7 @@ public static class GovernanceEndpoints
                 doc.UploadedBy = actor.Username;
                 await db.SaveChangesAsync(ct);
 
-                var job = await jobQueue.EnqueueAsync(doc.Id, requestFrontier, overridePolicy, ct);
+                var job = await jobQueue.EnqueueAsync(doc.Id, requestFrontierEscalation: false, overridePolicy, ct);
                 return Results.Accepted($"/api/jobs/{job.Id}", new
                 {
                     jobId = job.Id,
@@ -389,9 +389,10 @@ public static class GovernanceEndpoints
             });
         });
 
-        // G2: Preview strictly allowlisted RedactedFrontier payload with content digest & policy version
+        // G2: Preview egress payload (RedactedFrontier allowlisted package or AllowFrontier raw text) with content digest & policy version
         api.MapGet("/documents/{id:guid}/frontier-preview", async (
             Guid id,
+            string? egressPolicy,
             HttpContext http,
             AppDbContext db,
             ISettingsService settingsService,
@@ -402,12 +403,23 @@ public static class GovernanceEndpoints
             if (doc is null) return Results.NotFound();
             if (!AccessControlRules.CanReadResource(actor, doc.TeamId)) return Results.Forbid();
 
+            DataEgressPolicy? requestedPolicy = null;
+            if (!string.IsNullOrWhiteSpace(egressPolicy))
+            {
+                if (!Enum.TryParse<DataEgressPolicy>(egressPolicy, true, out var parsed) || !Enum.IsDefined(parsed))
+                {
+                    return Results.BadRequest(new { error = "egressPolicy must be LocalOnly, RedactedFrontier or AllowFrontier." });
+                }
+                requestedPolicy = parsed;
+            }
+
             var settings = await settingsService.GetSettingsAsync(ct);
-            var preview = FrontierEgressGovernance.BuildRedactedPreview(doc, settings, DataEgressPolicy.RedactedFrontier);
+            var preview = FrontierEgressGovernance.BuildPreview(doc, settings, requestedPolicy);
 
             return Results.Ok(new
             {
                 preview.Package,
+                preview.RawText,
                 preview.ContentDigest,
                 preview.PolicyVersion,
                 effectivePolicy = preview.EffectivePolicy.ToString(),
@@ -415,49 +427,55 @@ public static class GovernanceEndpoints
             });
         });
 
-        // G2 + G4: Verify user's digest & policy-version bound approval before external dispatch
+        // G2 + G4: Verify user's digest & policy-version bound approval and dispatch through the single approved workflow chokepoint
         api.MapPost("/documents/{id:guid}/frontier-escalate", async (
             Guid id,
             FrontierApprovalRequest req,
             HttpContext http,
             AppDbContext db,
-            ISettingsService settingsService,
+            IInsuranceAgentWorkflow workflow,
             CancellationToken ct) =>
         {
             var actor = GetActor(http);
-            var doc = await db.Documents.FirstOrDefaultAsync(d => d.Id == id, ct);
+            var doc = await db.Documents.Include(d => d.AgentSteps).FirstOrDefaultAsync(d => d.Id == id, ct);
             if (doc is null) return Results.NotFound();
             if (!AccessControlRules.CanWriteResource(actor, doc.TeamId)) return Results.Forbid();
 
-            var settings = await settingsService.GetSettingsAsync(ct);
-            var preview = FrontierEgressGovernance.BuildRedactedPreview(doc, settings, DataEgressPolicy.RedactedFrontier);
-            var token = new FrontierApprovalToken(req.ContentDigest, req.PolicyVersion, actor.Username, DateTimeOffset.UtcNow);
-            var check = FrontierEgressGovernance.VerifyBeforeDispatch(preview, settings, token);
-
-            if (!check.Allowed)
+            DataEgressPolicy? requestedPolicy = null;
+            if (!string.IsNullOrWhiteSpace(req.EgressPolicy))
             {
-                return Results.Conflict(new { error = check.DenialReason, currentDigest = preview.ContentDigest, currentPolicyVersion = preview.PolicyVersion });
+                if (!Enum.TryParse<DataEgressPolicy>(req.EgressPolicy, true, out var parsed) || !Enum.IsDefined(parsed))
+                {
+                    return Results.BadRequest(new { error = "egressPolicy must be LocalOnly, RedactedFrontier or AllowFrontier." });
+                }
+                requestedPolicy = parsed;
             }
 
-            db.AuditLogs.Add(new AuditLog
+            var token = new FrontierApprovalToken(req.ContentDigest, req.PolicyVersion, actor.Username, DateTimeOffset.UtcNow);
+            var result = await workflow.ExecuteApprovedFrontierEscalationAsync(doc, token, requestedPolicy, ct);
+
+            if (!result.Approved)
             {
-                DocumentId = doc.Id,
-                EventType = "FrontierTransferApproved",
-                Severity = "Warning",
-                Actor = actor.Username,
-                Message = $"'{actor.Username}' approved redacted Frontier transfer (digest={preview.ContentDigest[..12]}..., policy={preview.PolicyVersion}).",
-                DataLeftNetwork = false,
-                MetadataJson = JsonSerializer.Serialize(new { preview.ContentDigest, preview.PolicyVersion, actor = actor.Username }),
-                CreatedAtUtc = DateTimeOffset.UtcNow
-            });
-            await db.SaveChangesAsync(ct);
+                return Results.Conflict(new
+                {
+                    error = result.DenialReason,
+                    currentDigest = result.Preview.ContentDigest,
+                    currentPolicyVersion = result.Preview.PolicyVersion
+                });
+            }
 
             return Results.Ok(new
             {
                 approved = true,
-                preview.ContentDigest,
-                preview.PolicyVersion,
-                preview.Package
+                result.Preview.ContentDigest,
+                result.Preview.PolicyVersion,
+                effectivePolicy = result.Preview.EffectivePolicy.ToString(),
+                result.Preview.Package,
+                externalCallState = result.Document.ExternalCallState.ToString(),
+                externalCallRequestId = result.Document.ExternalCallRequestId,
+                frontierEscalationExecuted = result.Document.FrontierEscalationExecuted,
+                frontierAnalysisSummary = result.Document.FrontierAnalysisSummary,
+                dataLeftNetwork = result.Document.DataLeftNetwork
             });
         });
     }

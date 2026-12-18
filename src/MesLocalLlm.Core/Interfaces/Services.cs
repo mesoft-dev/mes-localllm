@@ -1,5 +1,6 @@
 using MesLocalLlm.Core.Entities;
 using MesLocalLlm.Core.Enums;
+using MesLocalLlm.Core.Security;
 
 namespace MesLocalLlm.Core.Interfaces;
 
@@ -56,12 +57,24 @@ public sealed record DocumentAnalysisRequest(
     DataEgressPolicy EgressPolicy,
     bool RequestFrontierEscalation);
 
+public sealed record FrontierEscalationResult(
+    bool Approved,
+    string? DenialReason,
+    FrontierEgressPreview Preview,
+    InsuranceDocument Document);
+
 public interface IInsuranceAgentWorkflow
 {
     Task<InsuranceDocument> ProcessDocumentAsync(
         InsuranceDocument document,
         bool requestFrontierEscalation,
         DataEgressPolicy? overridePolicy,
+        CancellationToken cancellationToken = default);
+
+    Task<FrontierEscalationResult> ExecuteApprovedFrontierEscalationAsync(
+        InsuranceDocument document,
+        FrontierApprovalToken approval,
+        DataEgressPolicy? overridePolicy = null,
         CancellationToken cancellationToken = default);
 }
 

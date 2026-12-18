@@ -771,7 +771,7 @@ api.MapPost("/documents/upload", async (
         return Results.BadRequest(new { error = "Only .pdf insurance documents are supported." });
     }
 
-    var requestFrontier = bool.TryParse(form["requestFrontierEscalation"], out var rf) && rf;
+    // G2: Upload-time Frontier escalation is ignored; external dispatch requires explicit preview and approval via /api/documents/{id}/frontier-escalate.
     DataEgressPolicy? overridePolicy = null;
     string? policyText = form["egressPolicy"];
     if (!string.IsNullOrWhiteSpace(policyText))
@@ -879,7 +879,7 @@ api.MapPost("/documents/upload", async (
     }
 
     // Once stored, finish the job even if the browser tab closes, so nothing stays in "Processing".
-    var processed = await workflow.ProcessDocumentAsync(registration.Document, requestFrontier, overridePolicy, CancellationToken.None);
+    var processed = await workflow.ProcessDocumentAsync(registration.Document, requestFrontierEscalation: false, overridePolicy, CancellationToken.None);
     return Results.Created($"/api/documents/{processed.Id}", new
     {
         processed.Id,

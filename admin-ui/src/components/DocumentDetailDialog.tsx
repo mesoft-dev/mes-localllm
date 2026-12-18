@@ -1,25 +1,42 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ShieldCheck, Globe, Cpu, AlertTriangle, X, Trash2, ExternalLink } from 'lucide-react';
 import { api } from '../api';
-import type { DocumentDetail, ReviewDecision } from '../types';
+import type { DataEgressPolicy, DocumentDetail, FrontierPreviewResponse, ReviewDecision } from '../types';
 
 interface Props {
   document: DocumentDetail | null;
+  defaultEgressPolicy?: DataEgressPolicy;
   onClose: () => void;
   onReview: (id: string, decision: ReviewDecision, note: string) => Promise<void>;
   onDelete: (id: string, reason?: string) => Promise<void>;
+  onEscalate?: (
+    id: string,
+    contentDigest: string,
+    policyVersion: string,
+    egressPolicy: DataEgressPolicy
+  ) => Promise<void>;
 }
 
-export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: Props) {
+export function DocumentDetailDialog({
+  document,
+  defaultEgressPolicy = 'LocalOnly',
+  onClose,
+  onReview,
+  onDelete,
+  onEscalate
+}: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   // Each error is shown next to the action that caused it, and nowhere else.
-  const [actionError, setActionError] = useState<{ where: 'review' | 'delete'; text: string } | null>(null);
+  const [actionError, setActionError] = useState<{ where: 'review' | 'delete' | 'frontier'; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteReason, setDeleteReason] = useState('');
   const [showPdf, setShowPdf] = useState(false);
+  const [frontierPolicy, setFrontierPolicy] = useState<DataEgressPolicy>('RedactedFrontier');
+  const [frontierPreview, setFrontierPreview] = useState<FrontierPreviewResponse | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
 
   // A different document starts with a clean form.
   const documentId = document?.id;
@@ -29,9 +46,11 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
     setConfirmDelete(false);
     setDeleteReason('');
     setShowPdf(false);
-  }, [documentId]);
+    setFrontierPreview(null);
+    setFrontierPolicy(defaultEgressPolicy === 'AllowFrontier' ? 'AllowFrontier' : 'RedactedFrontier');
+  }, [documentId, defaultEgressPolicy]);
 
-  const run = async (where: 'review' | 'delete', action: () => Promise<void>) => {
+  const run = async (where: 'review' | 'delete' | 'frontier', action: () => Promise<void>) => {
     setBusy(true);
     setActionError(null);
     try {
@@ -42,6 +61,20 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
       setActionError({ where, text: err instanceof Error ? err.message : 'That did not work.' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleLoadPreview = async () => {
+    if (!document) return;
+    setLoadingPreview(true);
+    setActionError(null);
+    try {
+      const preview = await api.getFrontierPreview(document.id, frontierPolicy);
+      setFrontierPreview(preview);
+    } catch (err) {
+      setActionError({ where: 'frontier', text: err instanceof Error ? err.message : 'Could not load Frontier preview.' });
+    } finally {
+      setLoadingPreview(false);
     }
   };
 
@@ -306,6 +339,118 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                   Frontier Specialist Analysis
                 </h2>
                 <p className="mt-2 text-amber-100">{document.frontierAnalysisSummary}</p>
+              </section>
+            )}
+
+            {document.status === 'Completed' && onEscalate && (
+              <section
+                aria-labelledby="frontier-heading"
+                className="rounded-xl border border-slate-800 bg-slate-900/60 p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 id="frontier-heading" className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
+                    Frontier Escalation (Preview &amp; Approve)
+                  </h2>
+                  {document.frontierEscalationRecommended && !document.frontierEscalationExecuted && (
+                    <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-300">
+                      Recommended by local audit
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Review the exact payload and digest before sending any data to an external Frontier model.
+                </p>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Frontier escalation mode"
+                    value={frontierPolicy}
+                    onChange={(e) => {
+                      setFrontierPolicy(e.target.value as DataEgressPolicy);
+                      setFrontierPreview(null);
+                    }}
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+                  >
+                    <option value="RedactedFrontier">RedactedFrontier (Allowlisted Fields Only)</option>
+                    <option value="AllowFrontier" disabled={defaultEgressPolicy !== 'AllowFrontier'}>
+                      AllowFrontier (Raw Text)
+                    </option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={loadingPreview || busy}
+                    onClick={() => void handleLoadPreview()}
+                    className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {loadingPreview ? 'Loading preview…' : 'Preview Frontier Payload'}
+                  </button>
+                </div>
+
+                {frontierPreview && (
+                  <div className="mt-3 space-y-3 rounded-lg border border-slate-800 bg-slate-950/80 p-3 text-xs">
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-400">
+                      <span>
+                        Effective policy: <strong className="text-slate-200">{frontierPreview.effectivePolicy}</strong>
+                      </span>
+                      <span>
+                        Policy version: <code className="text-slate-200">{frontierPreview.policyVersion}</code>
+                      </span>
+                      <span>
+                        Digest: <code className="text-slate-200">{frontierPreview.contentDigest.slice(0, 16)}…</code>
+                      </span>
+                    </div>
+
+                    <div>
+                      <p className="font-medium text-slate-300">Allowlisted Structured Package</p>
+                      <pre className="mt-1 overflow-x-auto rounded bg-slate-900 p-2 text-slate-300">
+                        {JSON.stringify(frontierPreview.package, null, 2)}
+                      </pre>
+                    </div>
+
+                    {frontierPreview.rawText !== null && (
+                      <div>
+                        <p className="font-medium text-amber-300">
+                          Raw Document Text (included under AllowFrontier)
+                        </p>
+                        <pre className="mt-1 max-h-40 overflow-auto rounded border border-amber-500/30 bg-slate-900 p-2 whitespace-pre-wrap text-amber-100">
+                          {frontierPreview.rawText}
+                        </pre>
+                      </div>
+                    )}
+
+                    {!frontierPreview.allowed ? (
+                      <p className="text-amber-300">
+                        External dispatch is currently blocked by the active egress policy or Frontier settings.
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void run('frontier', async () => {
+                            await onEscalate(
+                              document.id,
+                              frontierPreview.contentDigest,
+                              frontierPreview.policyVersion,
+                              frontierPreview.effectivePolicy
+                            );
+                            setFrontierPreview(null);
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                      >
+                        <Globe className="h-3.5 w-3.5" />
+                        {busy ? 'Dispatching…' : 'Approve & Send to Frontier'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {actionError?.where === 'frontier' && (
+                  <p role="alert" className="mt-2 text-xs text-rose-300">
+                    {actionError.text}
+                  </p>
+                )}
               </section>
             )}
 
