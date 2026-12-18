@@ -15,6 +15,7 @@ import { api } from '../api';
 import { ResponsiveDataTable } from './ResponsiveDataTable';
 import { StatusBanner } from './StatusBanner';
 import { FormField } from './FormField';
+import { FileUploadButton } from './FileUploadButton';
 import type {
   CaseDetail,
   CaseFieldEvidenceItem,
@@ -471,22 +472,17 @@ export function CasesWorkspace({ onError }: Props) {
                             </ul>
                           )}
                           {canAttachMore && (
-                            <label className="ui-btn-outline mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium focus-within:ring-2 focus-within:ring-emerald-400">
+                            <FileUploadButton
+                              accept=".pdf,application/pdf"
+                              disabled={busy}
+                              onFileSelect={(file) => void handleAttach(role.id, file)}
+                              className="mt-2"
+                            >
                               <Upload aria-hidden="true" className="h-3.5 w-3.5" />
                               <span>
                                 Attach PDF<span className="sr-only"> for {role.label}</span>
                               </span>
-                              <input
-                                type="file"
-                                accept=".pdf,application/pdf"
-                                className="sr-only"
-                                disabled={busy}
-                                onChange={(e) => {
-                                  void handleAttach(role.id, e.target.files?.[0] ?? null);
-                                  e.target.value = '';
-                                }}
-                              />
-                            </label>
+                            </FileUploadButton>
                           )}
                         </div>
                       );

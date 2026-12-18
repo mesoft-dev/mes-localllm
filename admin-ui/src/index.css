@@ -174,13 +174,84 @@
   }
 }
 
-/* Modern Web Guidance: responsive-table */
+/* WCAG 2.2 SC 2.4.7 (C40 / C45): Global two-color focus-visible tokens & base rules */
+@layer base {
+  :root {
+    --focus-ring-color: #38bdf8;
+    --focus-ring-inner: #020618;
+    --focus-ring-width: 2px;
+    --focus-ring-offset: 2px;
+    --focus-ring-inner-width: 2px;
+  }
+
+  :focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+    box-shadow: 0 0 0 var(--focus-ring-inner-width) var(--focus-ring-inner);
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: var(--focus-ring-width) solid Highlight;
+      outline-offset: var(--focus-ring-offset);
+      box-shadow: none;
+    }
+  }
+}
+
+/* Reusable FileUploadButton focus indicator with :has(:focus-visible) and :focus-within fallback */
+@layer components {
+  .file-upload-button:focus-within {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+    box-shadow: 0 0 0 var(--focus-ring-inner-width) var(--focus-ring-inner);
+  }
+
+  @supports selector(:has(*)) {
+    .file-upload-button:focus-within {
+      outline: none;
+      box-shadow: none;
+    }
+
+    .file-upload-button:has(> input:focus-visible) {
+      outline: var(--focus-ring-width) solid var(--focus-ring-color);
+      outline-offset: var(--focus-ring-offset);
+      box-shadow: 0 0 0 var(--focus-ring-inner-width) var(--focus-ring-inner);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .file-upload-button:focus-within {
+      outline: var(--focus-ring-width) solid Highlight;
+      outline-offset: var(--focus-ring-offset);
+      box-shadow: none;
+    }
+
+    @supports selector(:has(*)) {
+      .file-upload-button:focus-within {
+        outline: none;
+      }
+
+      .file-upload-button:has(> input:focus-visible) {
+        outline: var(--focus-ring-width) solid Highlight;
+        outline-offset: var(--focus-ring-offset);
+        box-shadow: none;
+      }
+    }
+  }
+}
+
+/* Modern Web Guidance: responsive-table + WCAG 2.2 SC 2.4.11 (C43) scroll offsets */
 .table-wrapper {
   overflow: auto;
   max-inline-size: 100%;
   max-block-size: min(560px, 75vh);
   container-type: inline-size;
   scrollbar-color: rgb(71 85 105) rgb(15 23 42);
+  scroll-padding-block-start: var(--table-scroll-padding-block-start, 3.5rem);
+  scroll-padding-block-end: 1rem;
+  scroll-padding-inline-start: var(--table-scroll-padding-inline-start, 2rem);
+  scroll-padding-inline-end: 1rem;
 }
 
 .table-wrapper:focus-visible {
@@ -199,6 +270,12 @@
   position: sticky;
   inset-inline-start: 0;
   max-inline-size: 100cqi;
+}
+
+.responsive-table :is(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])) {
+  scroll-margin-block-start: var(--table-scroll-margin-block-start, 1rem);
+  scroll-margin-block-end: 1rem;
+  scroll-margin-inline-start: var(--table-scroll-margin-inline-start, 1rem);
 }
 
 .responsive-table thead {
