@@ -897,24 +897,39 @@ api.MapPost("/documents/upload", async (
     });
 }).DisableAntiforgery();
 
-api.MapGet("/logs", async (AppDbContext db, int take = 100, CancellationToken ct = default) =>
+api.MapGet("/logs", async (AppDbContext db, int take = 100, bool includeMetadata = false, CancellationToken ct = default) =>
 {
     var limit = Math.Clamp(take, 1, 500);
-    var logs = await db.AuditLogs
+    var query = db.AuditLogs
         .AsNoTracking()
         .OrderByDescending(l => l.CreatedAtUtc)
-        .Take(limit)
-        .Select(l => new AuditLogDto(
-            l.Id,
-            l.DocumentId,
-            l.EventType,
-            l.Severity,
-            l.Actor,
-            l.Message,
-            l.DataLeftNetwork,
-            l.MetadataJson,
-            l.CreatedAtUtc))
-        .ToListAsync(ct);
+        .Take(limit);
+
+    var logs = includeMetadata
+        ? await query
+            .Select(l => new AuditLogDto(
+                l.Id,
+                l.DocumentId,
+                l.EventType,
+                l.Severity,
+                l.Actor,
+                l.Message,
+                l.DataLeftNetwork,
+                l.MetadataJson,
+                l.CreatedAtUtc))
+            .ToListAsync(ct)
+        : await query
+            .Select(l => new AuditLogDto(
+                l.Id,
+                l.DocumentId,
+                l.EventType,
+                l.Severity,
+                l.Actor,
+                l.Message,
+                l.DataLeftNetwork,
+                null,
+                l.CreatedAtUtc))
+            .ToListAsync(ct);
 
     return Results.Ok(logs);
 });

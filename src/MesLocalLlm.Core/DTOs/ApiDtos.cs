@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using MesLocalLlm.Core.Enums;
 
 namespace MesLocalLlm.Core.DTOs;
@@ -104,7 +105,7 @@ public sealed record AuditLogDto(
     string? Actor,
     string Message,
     bool DataLeftNetwork,
-    string MetadataJson,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? MetadataJson,
     DateTimeOffset CreatedAtUtc);
 
 public sealed record Credentials(string Username, string Password);

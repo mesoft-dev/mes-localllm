@@ -22,7 +22,7 @@ import type {
   DataEgressPolicy,
   DocumentDetail,
   DocumentFilters,
-  DocumentListItem,
+  DocumentListPage,
   ReviewDecision,
   SystemSettings
 } from './types';
@@ -31,6 +31,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { AccountSection } from './components/AccountSection';
 import { CasesWorkspace } from './components/CasesWorkspace';
 import { EMPTY_FILTERS, reviewDecisionLabel, statusOrVerdictLabel } from './documentFilters';
+import { applyReviewedDocument, removeDeletedDocument } from './documentListState';
 import { createLatestOnly } from './latestOnly';
 
 type Tab = 'cases' | 'documents' | 'logs' | 'settings';
@@ -49,8 +50,9 @@ const PAGE_SIZE = 50;
 function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () => void }) {
   const [activeTab, setActiveTab] = useState<Tab>('documents');
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
-  const [documents, setDocuments] = useState<DocumentListItem[]>([]);
-  const [docTotal, setDocTotal] = useState(0);
+  const [docPage, setDocPage] = useState<DocumentListPage>({ items: [], total: 0 });
+  const documents = docPage.items;
+  const docTotal = docPage.total;
   const [filters, setFilters] = useState<DocumentFilters>(EMPTY_FILTERS);
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
@@ -65,6 +67,9 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const onSignedOutRef = useRef(onSignedOut);
   onSignedOutRef.current = onSignedOut;
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
+  const logsLoadedRef = useRef(false);
+  const logsStaleRef = useRef(false);
+  const [casesRefreshToken, setCasesRefreshToken] = useState(0);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [selectedDoc, setSelectedDoc] = useState<DocumentDetail | null>(null);
 
@@ -79,7 +84,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const [notice, setNotice] = useState<string | null>(null);
   const [uploadSeconds, setUploadSeconds] = useState(0);
   const [settingsDirty, setSettingsDirty] = useState(false);
-  // Refs so that loadAll sees the current values without being recreated.
+  // Refs so that loaders see the current values without being recreated.
   const settingsDirtyRef = useRef(false);
   const lastDefaultPolicy = useRef<DataEgressPolicy | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -107,53 +112,129 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     setError(err instanceof Error ? err.message : fallback);
   }, []);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    const isCurrent = listRequests.current.replace();
-    const requestFilters = filtersRef.current;
-    try {
-      const [dash, docs, auditLogs, cfg] = await Promise.all([
-        api.getDashboard(),
-        api.getDocuments(requestFilters, 0, Math.max(PAGE_SIZE, shownRef.current)),
-        api.getLogs(),
-        api.getSettings()
-      ]);
-      setSummary(dash);
-      if (isCurrent()) {
-        setDocuments(docs.items);
-        setDocTotal(docs.total);
-        shownRef.current = docs.items.length;
-        shownFiltersRef.current = requestFilters;
-      }
-      setLogs(auditLogs);
-      setSettings(cfg);
+  const markLogsStale = useCallback(() => {
+    logsStaleRef.current = true;
+  }, []);
 
-      const norm = normalizePolicy(cfg.defaultEgressPolicy);
-      // Do not overwrite a form the user is still editing.
-      if (!settingsDirtyRef.current) {
-        setLocalEndpoint(cfg.localLlmEndpoint);
-        setLocalModel(cfg.localLlmModel);
-        setFrontierEnabled(cfg.frontierEnabled);
-        setFrontierEndpoint(cfg.frontierEndpoint);
-        setFrontierModel(cfg.frontierModel);
-        setDefaultPolicy(norm);
-      }
-      // Keep the upload choice unless the default itself changed.
-      if (lastDefaultPolicy.current !== norm) {
-        lastDefaultPolicy.current = norm;
-        setUploadPolicy(norm);
-      }
+  const applySettings = useCallback((cfg: SystemSettings) => {
+    setSettings(cfg);
+    const norm = normalizePolicy(cfg.defaultEgressPolicy);
+    // Do not overwrite a form the user is still editing.
+    if (!settingsDirtyRef.current) {
+      setLocalEndpoint(cfg.localLlmEndpoint);
+      setLocalModel(cfg.localLlmModel);
+      setFrontierEnabled(cfg.frontierEnabled);
+      setFrontierEndpoint(cfg.frontierEndpoint);
+      setFrontierModel(cfg.frontierModel);
+      setDefaultPolicy(norm);
+    }
+    // Keep the upload choice unless the default itself changed.
+    if (lastDefaultPolicy.current !== norm) {
+      lastDefaultPolicy.current = norm;
+      setUploadPolicy(norm);
+    }
+  }, []);
+
+  const loadDashboard = useCallback(async () => {
+    try {
+      const dash = await api.getDashboard();
+      setSummary(dash);
     } catch (err) {
       fail(err, 'Unable to reach the backend.');
-    } finally {
-      setLoading(false);
     }
   }, [fail]);
 
+  const loadDocuments = useCallback(
+    async (requestFilters: DocumentFilters = filtersRef.current, take: number = PAGE_SIZE, fallback = 'Unable to reach the backend.') => {
+      const isCurrent = listRequests.current.replace();
+      try {
+        const docs = await api.getDocuments(requestFilters, 0, take);
+        if (isCurrent()) {
+          setDocPage({ items: docs.items, total: docs.total });
+          shownRef.current = docs.items.length;
+          shownFiltersRef.current = requestFilters;
+        }
+      } catch (err) {
+        if (isCurrent()) fail(err, fallback);
+      }
+    },
+    [fail]
+  );
+
+  const loadLogs = useCallback(async () => {
+    try {
+      const auditLogs = await api.getLogs();
+      setLogs(auditLogs);
+      logsLoadedRef.current = true;
+      logsStaleRef.current = false;
+    } catch (err) {
+      fail(err, 'Unable to reach the backend.');
+    }
+  }, [fail]);
+
+  const loadSettings = useCallback(async () => {
+    try {
+      const cfg = await api.getSettings();
+      applySettings(cfg);
+    } catch (err) {
+      fail(err, 'Unable to reach the backend.');
+    }
+  }, [applySettings, fail]);
+
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    shownRef.current = docPage.items.length;
+  }, [docPage.items.length]);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    void Promise.all([
+      loadDashboard(),
+      loadDocuments(filtersRef.current, PAGE_SIZE),
+      loadSettings()
+    ]).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadDashboard, loadDocuments, loadSettings]);
+
+  // Fetch audit logs lazily when the user opens the Logs tab or after a mutation marks them stale.
+  useEffect(() => {
+    if (activeTab !== 'logs') return;
+    if (logsLoadedRef.current && !logsStaleRef.current) return;
+    let active = true;
+    setLoading(true);
+    setError(null);
+    void loadLogs().finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, loadLogs]);
+
+  const handleRefresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const tasks: Promise<void>[] = [loadDashboard()];
+      if (activeTab === 'documents') {
+        tasks.push(loadDocuments(filtersRef.current, Math.max(PAGE_SIZE, shownRef.current)));
+      } else if (activeTab === 'logs') {
+        tasks.push(loadLogs());
+      } else if (activeTab === 'settings') {
+        tasks.push(loadSettings());
+      } else if (activeTab === 'cases') {
+        setCasesRefreshToken((n) => n + 1);
+      }
+      await Promise.all(tasks);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeTab, loadDashboard, loadDocuments, loadLogs, loadSettings]);
 
   // Searching and filtering ask the server again, a moment after the last keystroke.
   useEffect(() => {
@@ -163,22 +244,10 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     }
     const timer = window.setTimeout(() => {
       shownRef.current = 0;
-      const isCurrent = listRequests.current.replace();
-      api
-        .getDocuments(filters, 0, PAGE_SIZE)
-        .then((page) => {
-          if (!isCurrent()) return;
-          setDocuments(page.items);
-          setDocTotal(page.total);
-          shownRef.current = page.items.length;
-          shownFiltersRef.current = filters;
-        })
-        .catch((err) => {
-          if (isCurrent()) fail(err, 'Search failed');
-        });
+      void loadDocuments(filters, PAGE_SIZE, 'Search failed');
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [filters, fail]);
+  }, [filters, loadDocuments]);
 
   const loadMore = async () => {
     // One page at a time: two requests from the same offset would add the same page twice.
@@ -190,13 +259,12 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
       const page = await api.getDocuments(shownFiltersRef.current, documents.length, PAGE_SIZE);
       if (!isCurrent()) return;
       // A new upload shifts the offsets, so the next page can repeat rows already shown.
-      setDocuments((current) => {
-        const shown = new Set(current.map((d) => d.id));
-        const merged = [...current, ...page.items.filter((d) => !shown.has(d.id))];
+      setDocPage((current) => {
+        const shown = new Set(current.items.map((d) => d.id));
+        const merged = [...current.items, ...page.items.filter((d) => !shown.has(d.id))];
         shownRef.current = merged.length;
-        return merged;
+        return { items: merged, total: page.total };
       });
-      setDocTotal(page.total);
     } catch (err) {
       fail(err, 'Could not load more documents');
     } finally {
@@ -249,13 +317,14 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
       setUploadFile(null);
       uploadIdempotencyKey.current = null;
       if (fileInput.current) fileInput.current.value = '';
-      await loadAll();
+      markLogsStale();
+      await Promise.all([loadDashboard(), loadDocuments(filtersRef.current, PAGE_SIZE)]);
       if (askCloud && result.status !== 'Failed' && !result.frontierEscalationExecuted) {
         setNotice(
           'Cloud analysis did not complete. The local results are shown. Check Audit & Egress Logs to see why, and whether data was sent.'
         );
       }
-      // Set after loadAll, which clears the error banner.
+      // Set after refresh so processing failure remains visible.
       if (result.status === 'Failed') {
         setError(result.summary ?? 'Processing failed.');
       }
@@ -289,11 +358,11 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
         frontierApiKey: frontierApiKey.trim() ? frontierApiKey.trim() : null,
         defaultEgressPolicy: defaultPolicy
       });
-      setSettings(updated);
-      setFrontierApiKey('');
       markSettingsDirty(false);
+      applySettings(updated);
+      setFrontierApiKey('');
       setSettingsSavedMsg('Settings persisted to PostgreSQL and logged in audit trail.');
-      await loadAll();
+      markLogsStale();
     } catch (err) {
       fail(err, 'Failed to save settings');
     }
@@ -303,8 +372,11 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const handleReview = async (id: string, decision: ReviewDecision, note: string) => {
     try {
       await api.reviewDocument(id, decision, note);
-      setSelectedDoc(await api.getDocument(id));
-      await loadAll();
+      const updated = await api.getDocument(id);
+      setSelectedDoc(updated);
+      setDocPage((current) => applyReviewedDocument(current, updated, shownFiltersRef.current));
+      markLogsStale();
+      await loadDashboard();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onSignedOutRef.current();
       throw err;
@@ -315,7 +387,9 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     try {
       await api.deleteDocument(id, reason);
       setSelectedDoc(null);
-      await loadAll();
+      setDocPage((current) => removeDeletedDocument(current, id));
+      markLogsStale();
+      await loadDashboard();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onSignedOutRef.current();
       throw err;
@@ -364,7 +438,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
             </span>
             <button
               type="button"
-              onClick={() => void loadAll()}
+              onClick={() => void handleRefresh()}
               disabled={loading}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
             >
@@ -479,7 +553,9 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
         </nav>
 
         {/* Tab 0: Multi-Scenario Review Cases (Ü4) */}
-        {activeTab === 'cases' && <CasesWorkspace onError={fail} />}
+        {activeTab === 'cases' && (
+          <CasesWorkspace onError={fail} onMutated={markLogsStale} refreshToken={casesRefreshToken} />
+        )}
 
         {/* Tab 1: Documents & Upload */}
         {activeTab === 'documents' && (

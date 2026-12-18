@@ -12,6 +12,7 @@ import {
   History
 } from 'lucide-react';
 import { api } from '../api';
+import { upsertCaseListItem } from '../caseListState';
 import type {
   CaseDetail,
   CaseFieldEvidenceItem,
@@ -23,9 +24,11 @@ import type {
 
 interface Props {
   onError: (err: unknown, fallback: string) => void;
+  onMutated?: () => void;
+  refreshToken?: number;
 }
 
-export function CasesWorkspace({ onError }: Props) {
+export function CasesWorkspace({ onError, onMutated, refreshToken = 0 }: Props) {
   const [scenarios, setScenarios] = useState<ScenarioSummary[]>([]);
   const [cases, setCases] = useState<CaseListItem[]>([]);
   const [selectedCase, setSelectedCase] = useState<CaseDetail | null>(null);
@@ -46,20 +49,36 @@ export function CasesWorkspace({ onError }: Props) {
   // Human review note.
   const [reviewNote, setReviewNote] = useState('');
 
-  const loadWorkspace = useCallback(async () => {
+  const loadCases = useCallback(async () => {
     try {
-      const [sc, cs] = await Promise.all([api.getScenarios(), api.getCases()]);
-      setScenarios(sc);
+      const cs = await api.getCases();
       setCases(cs);
-      setNewScenarioId((prev) => prev || sc[0]?.id || '');
     } catch (err) {
-      onError(err, 'Failed to load scenarios and cases.');
+      onError(err, 'Failed to load cases.');
     }
   }, [onError]);
 
   useEffect(() => {
-    void loadWorkspace();
-  }, [loadWorkspace]);
+    let active = true;
+    void Promise.all([api.getScenarios(), api.getCases()])
+      .then(([sc, cs]) => {
+        if (!active) return;
+        setScenarios(sc);
+        setCases(cs);
+        setNewScenarioId((prev) => prev || sc[0]?.id || '');
+      })
+      .catch((err) => {
+        if (active) onError(err, 'Failed to load scenarios and cases.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [onError]);
+
+  useEffect(() => {
+    if (refreshToken === 0) return;
+    void loadCases();
+  }, [refreshToken, loadCases]);
 
   const activeScenario = useMemo(() => {
     if (!selectedCase) return null;
@@ -79,7 +98,8 @@ export function CasesWorkspace({ onError }: Props) {
       setNewTitle('');
       setSelectedCase(created);
       setFocusedEvidence(null);
-      await loadWorkspace();
+      setCases((prev) => upsertCaseListItem(prev, created));
+      onMutated?.();
     } catch (err) {
       onError(err, 'Could not create case.');
     } finally {
@@ -108,7 +128,8 @@ export function CasesWorkspace({ onError }: Props) {
     try {
       const updated = await api.attachCaseDocument(selectedCase.id, role, file);
       setSelectedCase(updated);
-      await loadWorkspace();
+      setCases((prev) => upsertCaseListItem(prev, updated));
+      onMutated?.();
     } catch (err) {
       onError(err, 'Could not attach document.');
     } finally {
@@ -122,7 +143,8 @@ export function CasesWorkspace({ onError }: Props) {
     try {
       const updated = await api.analyzeCase(selectedCase.id);
       setSelectedCase(updated);
-      await loadWorkspace();
+      setCases((prev) => upsertCaseListItem(prev, updated));
+      onMutated?.();
     } catch (err) {
       onError(err, 'Case analysis failed.');
     } finally {
@@ -151,7 +173,8 @@ export function CasesWorkspace({ onError }: Props) {
       });
       setSelectedCase(updated);
       setEditingEvidence(null);
-      await loadWorkspace();
+      setCases((prev) => upsertCaseListItem(prev, updated));
+      onMutated?.();
     } catch (err) {
       onError(err, 'Could not save field correction.');
     } finally {
@@ -166,7 +189,8 @@ export function CasesWorkspace({ onError }: Props) {
       const updated = await api.reviewCase(selectedCase.id, decision, reviewNote);
       setSelectedCase(updated);
       setReviewNote('');
-      await loadWorkspace();
+      setCases((prev) => upsertCaseListItem(prev, updated));
+      onMutated?.();
     } catch (err) {
       onError(err, 'Could not save review decision.');
     } finally {
