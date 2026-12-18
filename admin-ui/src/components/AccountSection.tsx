@@ -42,8 +42,14 @@ export function AccountSection({ username, onSessionEnded }: Props) {
   const field = 'mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white';
 
   return (
-    <form onSubmit={submit} className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
-      <h2 className="text-base font-semibold text-white">Account</h2>
+    <section
+      aria-labelledby="account-settings-heading"
+      className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6"
+    >
+      <form onSubmit={submit} className="space-y-4">
+        <h2 id="account-settings-heading" className="text-base font-semibold text-white">
+          Account
+        </h2>
       <p className="text-xs text-slate-400">
         Signed in as <span className="text-slate-200">{username}</span>. New passwords need at least 10 characters.
       </p>
@@ -83,6 +89,7 @@ export function AccountSection({ username, onSessionEnded }: Props) {
           Change password
         </button>
       </div>
-    </form>
+      </form>
+    </section>
   );
 }
