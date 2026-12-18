@@ -90,6 +90,93 @@ public sealed class FrontierGovernanceTests
     }
 
     [Fact]
+    public void G2_AllowFrontierPreview_IncludesRawTextInDigest_AndPreventsRedactedTokenReplay()
+    {
+        var doc = new InsuranceDocument
+        {
+            FileName = "health_allow.pdf",
+            ExtractedText = SensitiveText,
+            PolicyNumber = "MSG-2026-S-551092",
+            TotalAmountTry = 18750m,
+            Category = DocumentCategory.HealthPreAuth,
+            ComplianceStatus = ComplianceStatus.NeedsReview,
+            RiskLevel = RiskLevel.Medium,
+            PiiDetected = true
+        };
+
+        var settings = new SystemSettings
+        {
+            DefaultEgressPolicy = DataEgressPolicy.AllowFrontier,
+            FrontierEnabled = true,
+            FrontierModel = "gpt-4o",
+            FrontierApiKey = "sk-test-key-12345678",
+            UpdatedAtUtc = new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero)
+        };
+
+        var allowPreview = FrontierEgressGovernance.BuildPreview(doc, settings, DataEgressPolicy.AllowFrontier);
+        var redactedPreview = FrontierEgressGovernance.BuildPreview(doc, settings, DataEgressPolicy.RedactedFrontier);
+
+        Assert.Equal(DataEgressPolicy.AllowFrontier, allowPreview.EffectivePolicy);
+        Assert.Equal(SensitiveText, allowPreview.RawText);
+        Assert.Null(redactedPreview.RawText);
+        Assert.NotEqual(redactedPreview.ContentDigest, allowPreview.ContentDigest);
+
+        // A token approved for RedactedFrontier CANNOT authorize AllowFrontier dispatch.
+        var redactedApproval = new FrontierApprovalToken(redactedPreview.ContentDigest, redactedPreview.PolicyVersion, "specialist", DateTimeOffset.UtcNow);
+        Assert.False(FrontierEgressGovernance.VerifyBeforeDispatch(allowPreview, settings, redactedApproval).Allowed);
+
+        // Exact AllowFrontier approval passes.
+        var allowApproval = new FrontierApprovalToken(allowPreview.ContentDigest, allowPreview.PolicyVersion, "specialist", DateTimeOffset.UtcNow);
+        Assert.True(FrontierEgressGovernance.VerifyBeforeDispatch(allowPreview, settings, allowApproval).Allowed);
+
+        // Raw text mutation invalidates AllowFrontier digest.
+        doc.ExtractedText = SensitiveText + "\nEk Not: Degistirildi.";
+        var mutatedPreview = FrontierEgressGovernance.BuildPreview(doc, settings, DataEgressPolicy.AllowFrontier);
+        Assert.False(FrontierEgressGovernance.VerifyBeforeDispatch(mutatedPreview, settings, allowApproval).Allowed);
+    }
+
+    [Theory]
+    [InlineData(DataEgressPolicy.RedactedFrontier)]
+    [InlineData(DataEgressPolicy.AllowFrontier)]
+    public async Task G2_ProcessDocumentAsync_NeverDispatchesFrontierWithoutApproval_EvenWhenRequested(DataEgressPolicy defaultPolicy)
+    {
+        using var fixture = new TestDatabase();
+        await using var db = fixture.CreateContext();
+
+        var doc = new InsuranceDocument
+        {
+            FileName = $"upload_{defaultPolicy}.pdf",
+            Sha256Hash = $"g2-no-bypass-{defaultPolicy}",
+            ExtractedText = SensitiveText,
+            PageCount = 1,
+            Status = ProcessingStatus.Queued
+        };
+        db.Documents.Add(doc);
+        await db.SaveChangesAsync();
+
+        var frontierCalls = 0;
+        var (workflow, _) = CreateWorkflowWithSettings(
+            db,
+            localReplies: [ValidClassJson, ValidAuditJson],
+            frontierHandler: _ =>
+            {
+                frontierCalls++;
+                return """{ "deepAssessment": "Should never be called.", "recommendedAction": "None", "adjustedRiskLevel": "Low" }""";
+            },
+            defaultPolicy: defaultPolicy,
+            frontierEnabled: true);
+
+        var processed = await workflow.ProcessDocumentAsync(doc, requestFrontierEscalation: true, overridePolicy: null);
+
+        Assert.Equal(0, frontierCalls);
+        Assert.False(processed.DataLeftNetwork);
+        Assert.False(processed.FrontierEscalationExecuted);
+        Assert.True(processed.FrontierEscalationRecommended);
+        Assert.Equal(ProcessingStatus.Completed, processed.Status);
+        Assert.Equal(0, await db.AuditLogs.CountAsync(l => l.EventType == "FrontierTransferApproved"));
+    }
+
+    [Fact]
     public async Task G2_LocalOnlyMode_MakesZeroFrontierCalls_AndMarksBlockedByPolicy()
     {
         using var fixture = new TestDatabase();
@@ -107,7 +194,7 @@ public sealed class FrontierGovernanceTests
         await db.SaveChangesAsync();
 
         var frontierCalls = 0;
-        var workflow = CreateWorkflow(
+        var (workflow, settings) = CreateWorkflowWithSettings(
             db,
             localReplies: [ValidClassJson, ValidAuditJson],
             frontierHandler: _ =>
@@ -119,10 +206,18 @@ public sealed class FrontierGovernanceTests
             frontierEnabled: true);
 
         var processed = await workflow.ProcessDocumentAsync(doc, requestFrontierEscalation: true, overridePolicy: DataEgressPolicy.AllowFrontier);
+        Assert.Equal(0, frontierCalls);
+        Assert.False(processed.DataLeftNetwork);
 
+        var preview = FrontierEgressGovernance.BuildPreview(processed, settings, DataEgressPolicy.AllowFrontier);
+        var token = new FrontierApprovalToken(preview.ContentDigest, preview.PolicyVersion, "admin", DateTimeOffset.UtcNow);
+        var escalation = await workflow.ExecuteApprovedFrontierEscalationAsync(processed, token, DataEgressPolicy.AllowFrontier);
+
+        Assert.False(escalation.Approved);
         Assert.Equal(0, frontierCalls);
         Assert.False(processed.DataLeftNetwork);
         Assert.Equal(ExternalCallState.BlockedByPolicy, processed.ExternalCallState);
+        Assert.Equal(0, await db.AuditLogs.CountAsync(l => l.EventType == "FrontierTransferApproved"));
     }
 
     [Fact]
@@ -143,19 +238,31 @@ public sealed class FrontierGovernanceTests
         await db.SaveChangesAsync();
 
         string? capturedPrompt = null;
-        var workflow = CreateWorkflow(
+        var frontierCalls = 0;
+        var (workflow, settings) = CreateWorkflowWithSettings(
             db,
             localReplies: [ValidClassJson, ValidAuditJson],
             frontierHandler: prompt =>
             {
+                frontierCalls++;
                 capturedPrompt = prompt;
                 return """{ "deepAssessment": "Structured review complete.", "recommendedAction": "Verify policy limit.", "adjustedRiskLevel": "Medium" }""";
             },
             defaultPolicy: DataEgressPolicy.RedactedFrontier,
             frontierEnabled: true);
 
-        var processed = await workflow.ProcessDocumentAsync(doc, requestFrontierEscalation: true, overridePolicy: DataEgressPolicy.RedactedFrontier);
+        // Step 1: Local ingestion only — zero external calls.
+        var processed = await workflow.ProcessDocumentAsync(doc, requestFrontierEscalation: false, overridePolicy: DataEgressPolicy.RedactedFrontier);
+        Assert.Equal(0, frontierCalls);
+        Assert.False(processed.DataLeftNetwork);
 
+        // Step 2: Explicit preview and digest-bound approval before dispatch.
+        var preview = FrontierEgressGovernance.BuildPreview(processed, settings, DataEgressPolicy.RedactedFrontier);
+        var token = new FrontierApprovalToken(preview.ContentDigest, preview.PolicyVersion, "specialist1", DateTimeOffset.UtcNow);
+        var escalation = await workflow.ExecuteApprovedFrontierEscalationAsync(processed, token, DataEgressPolicy.RedactedFrontier);
+
+        Assert.True(escalation.Approved);
+        Assert.Equal(1, frontierCalls);
         Assert.NotNull(capturedPrompt);
         Assert.Contains("MSG-2026-S-551092", capturedPrompt);
         Assert.DoesNotContain("Zeynep", capturedPrompt);
@@ -163,7 +270,67 @@ public sealed class FrontierGovernanceTests
         Assert.DoesNotContain("ameliyati", capturedPrompt);
         Assert.Equal(ExternalCallState.Succeeded, processed.ExternalCallState);
         Assert.True(processed.DataLeftNetwork);
+        Assert.True(processed.FrontierEscalationExecuted);
         Assert.False(string.IsNullOrWhiteSpace(processed.ExternalCallRequestId));
+        Assert.Equal(1, await db.AuditLogs.CountAsync(l => l.DocumentId == doc.Id && l.EventType == "FrontierTransferApproved"));
+    }
+
+    [Fact]
+    public async Task G2_AllowFrontierDispatch_RejectsStaleDigestOrPolicy_AndDispatchesAfterValidApproval()
+    {
+        using var fixture = new TestDatabase();
+        await using var db = fixture.CreateContext();
+
+        var doc = new InsuranceDocument
+        {
+            FileName = "allow_dispatch.pdf",
+            Sha256Hash = "g2-allow-hash",
+            ExtractedText = SensitiveText,
+            PageCount = 1,
+            Status = ProcessingStatus.Queued
+        };
+        db.Documents.Add(doc);
+        await db.SaveChangesAsync();
+
+        var frontierCalls = 0;
+        var (workflow, settings) = CreateWorkflowWithSettings(
+            db,
+            localReplies: [ValidClassJson, ValidAuditJson],
+            frontierHandler: _ =>
+            {
+                frontierCalls++;
+                return """{ "deepAssessment": "Full text review complete.", "recommendedAction": "Approve claim.", "adjustedRiskLevel": "Low" }""";
+            },
+            defaultPolicy: DataEgressPolicy.AllowFrontier,
+            frontierEnabled: true);
+
+        var processed = await workflow.ProcessDocumentAsync(doc, requestFrontierEscalation: false, overridePolicy: null);
+        var preview = FrontierEgressGovernance.BuildPreview(processed, settings, DataEgressPolicy.AllowFrontier);
+
+        // Stale digest rejected with 0 external calls.
+        var badDigestToken = new FrontierApprovalToken("stale-digest", preview.PolicyVersion, "specialist1", DateTimeOffset.UtcNow);
+        var staleDigestResult = await workflow.ExecuteApprovedFrontierEscalationAsync(processed, badDigestToken, DataEgressPolicy.AllowFrontier);
+        Assert.False(staleDigestResult.Approved);
+        Assert.Equal(0, frontierCalls);
+        Assert.False(processed.DataLeftNetwork);
+
+        // Outdated policy version rejected with 0 external calls.
+        var badPolicyToken = new FrontierApprovalToken(preview.ContentDigest, "AllowFrontier:gpt-4o:0", "specialist1", DateTimeOffset.UtcNow);
+        var stalePolicyResult = await workflow.ExecuteApprovedFrontierEscalationAsync(processed, badPolicyToken, DataEgressPolicy.AllowFrontier);
+        Assert.False(stalePolicyResult.Approved);
+        Assert.Equal(0, frontierCalls);
+        Assert.False(processed.DataLeftNetwork);
+        Assert.Equal(0, await db.AuditLogs.CountAsync(l => l.DocumentId == doc.Id && l.EventType == "FrontierTransferApproved"));
+
+        // Valid digest + policy version dispatches and records FrontierTransferApproved.
+        var validToken = new FrontierApprovalToken(preview.ContentDigest, preview.PolicyVersion, "specialist1", DateTimeOffset.UtcNow);
+        var okResult = await workflow.ExecuteApprovedFrontierEscalationAsync(processed, validToken, DataEgressPolicy.AllowFrontier);
+        Assert.True(okResult.Approved);
+        Assert.Equal(1, frontierCalls);
+        Assert.True(processed.DataLeftNetwork);
+        Assert.True(processed.FrontierEscalationExecuted);
+        Assert.Equal(ExternalCallState.Succeeded, processed.ExternalCallState);
+        Assert.Equal(1, await db.AuditLogs.CountAsync(l => l.DocumentId == doc.Id && l.EventType == "FrontierTransferApproved"));
     }
 
     [Fact]
@@ -183,14 +350,19 @@ public sealed class FrontierGovernanceTests
         db.Documents.Add(doc);
         await db.SaveChangesAsync();
 
-        var workflow = CreateWorkflow(
+        var (workflow, settings) = CreateWorkflowWithSettings(
             db,
             localReplies: [ValidClassJson, ValidAuditJson],
             frontierHandler: _ => throw new TimeoutException("Upstream Frontier API timed out after 30s."),
             defaultPolicy: DataEgressPolicy.RedactedFrontier,
             frontierEnabled: true);
 
-        var processed = await workflow.ProcessDocumentAsync(doc, requestFrontierEscalation: true, overridePolicy: DataEgressPolicy.RedactedFrontier);
+        var processed = await workflow.ProcessDocumentAsync(doc, requestFrontierEscalation: false, overridePolicy: DataEgressPolicy.RedactedFrontier);
+        var preview = FrontierEgressGovernance.BuildPreview(processed, settings, DataEgressPolicy.RedactedFrontier);
+        var token = new FrontierApprovalToken(preview.ContentDigest, preview.PolicyVersion, "specialist1", DateTimeOffset.UtcNow);
+        var escalation = await workflow.ExecuteApprovedFrontierEscalationAsync(processed, token, DataEgressPolicy.RedactedFrontier);
+
+        Assert.True(escalation.Approved);
 
         // G4 invariants:
         Assert.True(processed.DataLeftNetwork); // Never counted as local!
@@ -199,6 +371,7 @@ public sealed class FrontierGovernanceTests
         Assert.False(string.IsNullOrWhiteSpace(processed.ExternalCallRequestId));
 
         var logs = await db.AuditLogs.Where(l => l.DocumentId == doc.Id).ToListAsync();
+        Assert.Single(logs, l => l.EventType == "FrontierTransferApproved");
         var attemptLog = Assert.Single(logs, l => l.EventType == "FrontierCallAttempted");
         var uncertainLog = Assert.Single(logs, l => l.EventType == "FrontierCallUncertain");
         Assert.Contains(processed.ExternalCallRequestId!, attemptLog.MetadataJson);
@@ -207,7 +380,7 @@ public sealed class FrontierGovernanceTests
         Assert.Contains(processed.ExternalCallRequestId!, uncertainLog.MetadataJson);
     }
 
-    private static InsuranceDocumentWorkflow CreateWorkflow(
+    private static (InsuranceDocumentWorkflow Workflow, SystemSettings Settings) CreateWorkflowWithSettings(
         MesLocalLlm.Infrastructure.Data.AppDbContext db,
         string[] localReplies,
         Func<string, string> frontierHandler,
@@ -223,15 +396,18 @@ public sealed class FrontierGovernanceTests
             FrontierEndpoint = "https://api.openai.com/v1",
             FrontierModel = "gpt-4o",
             FrontierApiKey = frontierEnabled ? "sk-test-key-12345678" : null,
-            DefaultEgressPolicy = defaultPolicy
+            DefaultEgressPolicy = defaultPolicy,
+            UpdatedAtUtc = new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero)
         };
 
-        return new InsuranceDocumentWorkflow(
+        var workflow = new InsuranceDocumentWorkflow(
             db,
             new FixedSettings(settings),
             new TurkishPiiRedactor(),
             new DualFakeFactory(new QueueClient(localReplies), new CallbackClient(frontierHandler)),
             NullLogger<InsuranceDocumentWorkflow>.Instance);
+
+        return (workflow, settings);
     }
 
     private sealed class FixedSettings(SystemSettings s) : ISettingsService

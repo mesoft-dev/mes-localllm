@@ -7,6 +7,7 @@ using MesLocalLlm.Api.Workers;
 using MesLocalLlm.Core.Entities;
 using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
+using MesLocalLlm.Core.Security;
 using MesLocalLlm.Infrastructure.Data;
 using MesLocalLlm.Infrastructure.Services;
 using Microsoft.AspNetCore.Hosting;
@@ -380,5 +381,12 @@ public sealed class DocumentUploadAuthorizationTests
             await db.SaveChangesAsync(cancellationToken);
             return tracked;
         }
+
+        public Task<FrontierEscalationResult> ExecuteApprovedFrontierEscalationAsync(
+            InsuranceDocument document,
+            FrontierApprovalToken approval,
+            DataEgressPolicy? overridePolicy = null,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("Upload tests never escalate to the Frontier model.");
     }
 }

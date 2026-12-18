@@ -3,6 +3,7 @@ using MesLocalLlm.Agents.Workflows;
 using MesLocalLlm.Core.Entities;
 using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
+using MesLocalLlm.Core.Security;
 using MesLocalLlm.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
@@ -154,15 +155,19 @@ public sealed class InsuranceDocumentWorkflowValidationTests
             }
             """;
 
-        var workflow = CreateWorkflow(
+        var (workflow, settings) = CreateWorkflowWithSettings(
             db,
             localReplies: [ValidClassificationJson, highRiskAudit],
             frontierReplies: [invalidFrontierReply],
             defaultPolicy: DataEgressPolicy.AllowFrontier,
             frontierEnabled: true);
 
-        var processed = await workflow.ProcessDocumentAsync(doc, requestFrontierEscalation: true, overridePolicy: DataEgressPolicy.AllowFrontier);
+        var processed = await workflow.ProcessDocumentAsync(doc, requestFrontierEscalation: false, overridePolicy: DataEgressPolicy.AllowFrontier);
+        var preview = FrontierEgressGovernance.BuildPreview(processed, settings, DataEgressPolicy.AllowFrontier);
+        var approval = new FrontierApprovalToken(preview.ContentDigest, preview.PolicyVersion, "specialist1", DateTimeOffset.UtcNow);
+        var escalation = await workflow.ExecuteApprovedFrontierEscalationAsync(processed, approval, DataEgressPolicy.AllowFrontier);
 
+        Assert.True(escalation.Approved);
         Assert.Equal(ProcessingStatus.Completed, processed.Status);
         Assert.Equal(RiskLevel.High, processed.RiskLevel);
         Assert.Equal(ComplianceStatus.NonCompliant, processed.ComplianceStatus);
@@ -218,6 +223,14 @@ public sealed class InsuranceDocumentWorkflowValidationTests
         string[] localReplies,
         string[] frontierReplies,
         DataEgressPolicy defaultPolicy = DataEgressPolicy.LocalOnly,
+        bool frontierEnabled = false) =>
+        CreateWorkflowWithSettings(db, localReplies, frontierReplies, defaultPolicy, frontierEnabled).Workflow;
+
+    private static (InsuranceDocumentWorkflow Workflow, SystemSettings Settings) CreateWorkflowWithSettings(
+        MesLocalLlm.Infrastructure.Data.AppDbContext db,
+        string[] localReplies,
+        string[] frontierReplies,
+        DataEgressPolicy defaultPolicy = DataEgressPolicy.LocalOnly,
         bool frontierEnabled = false)
     {
         var settings = new SystemSettings
@@ -229,19 +242,22 @@ public sealed class InsuranceDocumentWorkflowValidationTests
             FrontierEndpoint = "https://api.openai.com/v1",
             FrontierModel = "gpt-4o",
             FrontierApiKey = frontierEnabled ? "test-api-key-12345678" : null,
-            DefaultEgressPolicy = defaultPolicy
+            DefaultEgressPolicy = defaultPolicy,
+            UpdatedAtUtc = new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero)
         };
 
         var factory = new FakeChatClientFactory(
             new ScriptedChatClient(localReplies),
             new ScriptedChatClient(frontierReplies));
 
-        return new InsuranceDocumentWorkflow(
+        var workflow = new InsuranceDocumentWorkflow(
             db,
             new FixedSettingsService(settings),
             new TurkishPiiRedactor(),
             factory,
             NullLogger<InsuranceDocumentWorkflow>.Instance);
+
+        return (workflow, settings);
     }
 
     private sealed class FixedSettingsService(SystemSettings settings) : ISettingsService

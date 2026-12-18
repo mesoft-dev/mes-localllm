@@ -73,7 +73,6 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const uploadIdempotencyKey = useRef<string | null>(null);
   const [uploadPolicy, setUploadPolicy] = useState<DataEgressPolicy>('LocalOnly');
-  const [requestFrontier, setRequestFrontier] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -223,16 +222,6 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     return () => window.clearInterval(timer);
   }, [uploading]);
 
-  const cloudUnavailableReason = !settings
-    ? null
-    : uploadPolicy === 'LocalOnly'
-      ? 'Not available with the LocalOnly policy.'
-      : !settings.frontierEnabled
-        ? 'Turn on the Frontier model in Settings first.'
-        : !settings.hasFrontierApiKey
-          ? 'Add a Frontier API key in Settings first.'
-          : null;
-
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!uploadFile) return;
@@ -244,20 +233,14 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     setUploading(true);
     setError(null);
     setNotice(null);
-    const askCloud = requestFrontier && !cloudUnavailableReason;
     const key = uploadIdempotencyKey.current ?? crypto.randomUUID();
     uploadIdempotencyKey.current = key;
     try {
-      const result = await api.uploadDocument(uploadFile, uploadPolicy, askCloud, key);
+      const result = await api.uploadDocument(uploadFile, uploadPolicy, key);
       setUploadFile(null);
       uploadIdempotencyKey.current = null;
       if (fileInput.current) fileInput.current.value = '';
       await loadAll();
-      if (askCloud && result.status !== 'Failed' && !result.frontierEscalationExecuted) {
-        setNotice(
-          'Cloud analysis did not complete. The local results are shown. Check Audit & Egress Logs to see why, and whether data was sent.'
-        );
-      }
       // Set after loadAll, which clears the error banner.
       if (result.status === 'Failed') {
         setError(result.summary ?? 'Processing failed.');
@@ -318,6 +301,22 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
     try {
       await api.deleteDocument(id, reason);
       setSelectedDoc(null);
+      await loadAll();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onSignedOutRef.current();
+      throw err;
+    }
+  };
+
+  const handleEscalate = async (
+    id: string,
+    contentDigest: string,
+    policyVersion: string,
+    egressPolicy: DataEgressPolicy
+  ) => {
+    try {
+      await api.escalateToFrontier(id, contentDigest, policyVersion, egressPolicy);
+      setSelectedDoc(await api.getDocument(id));
       await loadAll();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onSignedOutRef.current();
@@ -529,24 +528,9 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   </select>
                 </div>
 
-                <div className="pb-2 text-xs">
-                  <label className={`flex items-center gap-2 ${cloudUnavailableReason ? 'text-slate-500' : 'text-slate-300'}`}>
-                    <input
-                      type="checkbox"
-                      checked={requestFrontier && !cloudUnavailableReason}
-                      disabled={!!cloudUnavailableReason}
-                      aria-describedby="cloud-reason"
-                      onChange={(e) => setRequestFrontier(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-600 bg-slate-950 accent-emerald-500"
-                    />
-                    Request Frontier Deep Analysis
-                  </label>
-                  {cloudUnavailableReason && (
-                    <p id="cloud-reason" className="mt-1 text-slate-500">
-                      {cloudUnavailableReason}
-                    </p>
-                  )}
-                </div>
+                <p className="max-w-xs pb-2 text-xs text-slate-400">
+                  Initial upload always runs 100% locally. Frontier escalation requires inspecting the preview and approving transfer in document details.
+                </p>
 
                 <button
                   type="submit"
@@ -1012,9 +996,11 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
 
       <DocumentDetailDialog
         document={selectedDoc}
+        defaultEgressPolicy={settings ? normalizePolicy(settings.defaultEgressPolicy) : 'LocalOnly'}
         onClose={() => setSelectedDoc(null)}
         onReview={handleReview}
         onDelete={handleDelete}
+        onEscalate={handleEscalate}
       />
     </div>
   );

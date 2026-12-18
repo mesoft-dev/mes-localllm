@@ -167,7 +167,7 @@ public sealed class DocumentJobQueueService(AppDbContext db) : IDocumentJobQueue
         {
             var processed = await workflow.ProcessDocumentAsync(
                 doc,
-                job.RequestFrontierEscalation,
+                requestFrontierEscalation: false,
                 job.OverridePolicy,
                 cancellationToken);
 

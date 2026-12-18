@@ -137,6 +137,42 @@ export interface SystemSettings {
   updatedAtUtc: string;
 }
 
+export interface AllowlistedFrontierPackage {
+  documentId: string;
+  scenarioId: string;
+  category: string;
+  policyNumber: string | null;
+  claimNumber: string | null;
+  totalAmountTry: number | null;
+  complianceStatus: string;
+  riskLevel: string;
+  pageCount: number;
+  unreadPages: number;
+  piiDetectedLocally: boolean;
+}
+
+export interface FrontierPreviewResponse {
+  package: AllowlistedFrontierPackage;
+  rawText: string | null;
+  contentDigest: string;
+  policyVersion: string;
+  effectivePolicy: DataEgressPolicy;
+  allowed: boolean;
+}
+
+export interface FrontierEscalateResponse {
+  approved: boolean;
+  contentDigest: string;
+  policyVersion: string;
+  effectivePolicy: DataEgressPolicy;
+  package: AllowlistedFrontierPackage;
+  externalCallState: string;
+  externalCallRequestId: string | null;
+  frontierEscalationExecuted: boolean;
+  frontierAnalysisSummary: string | null;
+  dataLeftNetwork: boolean;
+}
+
 export interface ScenarioRole {
   id: string;
   label: string;
