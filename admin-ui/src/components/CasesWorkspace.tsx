@@ -12,6 +12,7 @@ import {
   History
 } from 'lucide-react';
 import { api } from '../api';
+import { FileUploadButton } from './FileUploadButton';
 import type {
   CaseDetail,
   CaseFieldEvidenceItem,
@@ -388,19 +389,14 @@ export function CasesWorkspace({ onError }: Props) {
                             </ul>
                           )}
                           {canAttachMore && (
-                            <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800">
-                              <Upload className="h-3.5 w-3.5" /> Attach PDF
-                              <input
-                                type="file"
-                                accept=".pdf,application/pdf"
-                                className="sr-only"
-                                disabled={busy}
-                                onChange={(e) => {
-                                  void handleAttach(role.id, e.target.files?.[0] ?? null);
-                                  e.target.value = '';
-                                }}
-                              />
-                            </label>
+                            <FileUploadButton
+                              accept=".pdf,application/pdf"
+                              disabled={busy}
+                              onFileSelect={(file) => void handleAttach(role.id, file)}
+                              className="mt-2"
+                            >
+                              <Upload className="h-3.5 w-3.5" aria-hidden="true" /> Attach PDF
+                            </FileUploadButton>
                           )}
                         </div>
                       );
