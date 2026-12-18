@@ -242,7 +242,7 @@ export function CasesWorkspace({ onError }: Props) {
               id="scenario-select"
               value={newScenarioId}
               onChange={(e) => setNewScenarioId(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
             >
               {scenarios.map((s) => (
                 <option key={`${s.id}@${s.version}`} value={s.id}>
@@ -261,13 +261,13 @@ export function CasesWorkspace({ onError }: Props) {
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               placeholder="e.g. Hasar Dosyası #2026-041 or Lot L-884"
-              className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+              className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
             />
           </div>
           <button
             type="submit"
             disabled={busy || !newScenarioId}
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            className="ui-btn-primary inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
           >
             <FolderPlus className="h-4 w-4" /> New Case
           </button>
@@ -281,7 +281,7 @@ export function CasesWorkspace({ onError }: Props) {
             Review Cases ({cases.length})
           </h2>
           {cases.length === 0 ? (
-            <p className="py-6 text-center text-xs text-slate-500">
+            <p className="ui-text-muted py-6 text-center text-xs">
               No multi-document cases yet. Pick a scenario above to create one.
             </p>
           ) : (
@@ -291,10 +291,8 @@ export function CasesWorkspace({ onError }: Props) {
                   <button
                     type="button"
                     onClick={() => void handleSelectCase(c.id)}
-                    className={`w-full rounded-xl border p-3 text-left transition ${
-                      selectedCase?.id === c.id
-                        ? 'border-emerald-500/50 bg-emerald-500/10'
-                        : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                    className={`ui-card-selectable w-full rounded-xl p-3 text-left ${
+                      selectedCase?.id === c.id ? 'ui-card-selectable-active' : ''
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -321,7 +319,7 @@ export function CasesWorkspace({ onError }: Props) {
         {/* Right: Active Case Workspace */}
         <section className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-8">
           {!selectedCase ? (
-            <div className="py-16 text-center text-sm text-slate-500">
+            <div className="ui-text-muted py-16 text-center text-sm">
               Select a case on the left or create a new one to attach PDFs, run deterministic rules, inspect source pages,
               and record corrections.
             </div>
@@ -345,7 +343,7 @@ export function CasesWorkspace({ onError }: Props) {
                     type="button"
                     disabled={busy || selectedCase.documents.length === 0}
                     onClick={() => void handleAnalyze()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                    className="ui-btn-info inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
                   >
                     <Play className="h-3.5 w-3.5" /> Run Local Analysis
                   </button>
@@ -382,13 +380,13 @@ export function CasesWorkspace({ onError }: Props) {
                                 <li key={doc.id} className="flex items-center gap-1.5">
                                   <FileText className="h-3.5 w-3.5 text-emerald-400" />
                                   <span className="truncate">{doc.fileName}</span>
-                                  <span className="text-slate-500">({doc.pageCount}p)</span>
+                                  <span className="ui-text-muted">({doc.pageCount}p)</span>
                                 </li>
                               ))}
                             </ul>
                           )}
                           {canAttachMore && (
-                            <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800">
+                            <label className="ui-btn-outline mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium">
                               <Upload className="h-3.5 w-3.5" /> Attach PDF
                               <input
                                 type="file"
@@ -421,7 +419,7 @@ export function CasesWorkspace({ onError }: Props) {
                         key={rule.id}
                         type="button"
                         onClick={() => jumpToRuleSource(rule)}
-                        className="w-full rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-left hover:border-sky-500/40"
+                        className="ui-card-selectable w-full rounded-xl p-3 text-left"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-white">
@@ -513,13 +511,13 @@ export function CasesWorkspace({ onError }: Props) {
                                           type="button"
                                           aria-label={`Correct ${col.label} row ${rowIdx}`}
                                           onClick={() => startEdit(cell)}
-                                          className="text-slate-500 hover:text-emerald-300"
+                                          className="ui-text-muted hover:text-emerald-300"
                                         >
                                           <Edit3 className="h-3 w-3" />
                                         </button>
                                       </div>
                                     ) : (
-                                      <span className="text-slate-600">—</span>
+                                      <span className="ui-text-muted">—</span>
                                     )}
                                   </td>
                                 );
@@ -594,7 +592,7 @@ export function CasesWorkspace({ onError }: Props) {
                         type="text"
                         value={editValue}
                         onChange={(e) => setEditValue(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+                        className="ui-field mt-1 w-full rounded-lg px-2.5 py-1.5"
                       />
                     </div>
                     <div>
@@ -605,7 +603,7 @@ export function CasesWorkspace({ onError }: Props) {
                         value={editCurrency}
                         onChange={(e) => setEditCurrency(e.target.value)}
                         placeholder="TRY / USD / EUR"
-                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+                        className="ui-field mt-1 w-full rounded-lg px-2.5 py-1.5"
                       />
                     </div>
                     <div>
@@ -616,7 +614,7 @@ export function CasesWorkspace({ onError }: Props) {
                         value={editUnit}
                         onChange={(e) => setEditUnit(e.target.value)}
                         placeholder="mm / adet / kg"
-                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+                        className="ui-field mt-1 w-full rounded-lg px-2.5 py-1.5"
                       />
                     </div>
                   </div>
@@ -629,21 +627,21 @@ export function CasesWorkspace({ onError }: Props) {
                       value={editReason}
                       onChange={(e) => setEditReason(e.target.value)}
                       placeholder="Verified against original invoice line item"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-white"
+                      className="ui-field mt-1 w-full rounded-lg px-2.5 py-1.5"
                     />
                   </div>
                   <div className="flex gap-2">
                     <button
                       type="submit"
                       disabled={busy || !editReason.trim()}
-                      className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      className="ui-btn-primary rounded-lg px-3.5 py-1.5 font-semibold disabled:opacity-50"
                     >
                       Save &amp; Recalculate Rules
                     </button>
                     <button
                       type="button"
                       onClick={() => setEditingEvidence(null)}
-                      className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-slate-300 hover:bg-slate-800"
+                      className="ui-btn-outline rounded-lg px-3.5 py-1.5"
                     >
                       Cancel
                     </button>
@@ -662,7 +660,7 @@ export function CasesWorkspace({ onError }: Props) {
                       <li key={rev.id}>
                         <span className="font-mono text-sky-300">{rev.fieldKey}</span>
                         {rev.rowIndex ? ` [row ${rev.rowIndex}]` : ''}:{' '}
-                        <span className="line-through text-slate-500">{rev.oldRawValue ?? 'empty'}</span> →{' '}
+                        <span className="ui-text-muted line-through">{rev.oldRawValue ?? 'empty'}</span> →{' '}
                         <span className="font-semibold text-emerald-300">{rev.newRawValue ?? 'empty'}</span> by{' '}
                         <span className="text-white">{rev.actor}</span> — “{rev.reason}” ({rev.scenarioVersion})
                       </li>
@@ -683,14 +681,14 @@ export function CasesWorkspace({ onError }: Props) {
                     value={reviewNote}
                     onChange={(e) => setReviewNote(e.target.value)}
                     placeholder="Decision note (required to reject or to approve with Mismatch/Unknown findings)"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100"
+                    className="ui-field w-full rounded-lg px-3 py-2"
                   />
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleReview('Approved')}
-                      className="rounded-lg bg-emerald-600 px-4 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      className="ui-btn-primary rounded-lg px-4 py-1.5 font-semibold disabled:opacity-50"
                     >
                       Approve Case
                     </button>
@@ -698,7 +696,7 @@ export function CasesWorkspace({ onError }: Props) {
                       type="button"
                       disabled={busy}
                       onClick={() => void handleReview('Rejected')}
-                      className="rounded-lg bg-rose-600 px-4 py-1.5 font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                      className="ui-btn-danger rounded-lg px-4 py-1.5 font-semibold disabled:opacity-50"
                     >
                       Reject Case
                     </button>

@@ -207,7 +207,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                   maxLength={1000}
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                  className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
                 />
                 {actionError?.where === 'review' && (
                   <p role="alert" className="mt-2 text-xs text-rose-300">
@@ -219,7 +219,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                     type="button"
                     disabled={busy}
                     onClick={() => void run('review', () => onReview(document.id, 'Approved', note))}
-                    className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    className="ui-btn-primary rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
                   >
                     Approve
                   </button>
@@ -227,7 +227,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                     type="button"
                     disabled={busy}
                     onClick={() => void run('review', () => onReview(document.id, 'Rejected', note))}
-                    className="rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                    className="ui-btn-danger rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
                   >
                     Reject
                   </button>
@@ -236,7 +236,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       type="button"
                       disabled={busy}
                       onClick={() => void run('review', () => onReview(document.id, 'Pending', ''))}
-                      className="rounded-lg border border-slate-700 px-4 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                      className="ui-btn-outline rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-50"
                     >
                       Reopen
                     </button>
@@ -319,7 +319,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                     <button
                       type="button"
                       onClick={() => setShowPdf((v) => !v)}
-                      className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                      className="ui-btn-outline rounded-lg px-3 py-1 text-xs font-medium"
                     >
                       {showPdf ? 'Hide here' : 'Show here'}
                     </button>
@@ -327,7 +327,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       href={api.documentFileUrl(document.id)}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                      className="ui-btn-outline inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium"
                     >
                       <ExternalLink className="h-3.5 w-3.5" /> Open in a new tab
                     </a>
@@ -414,7 +414,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       value={deleteReason}
                       onChange={(e) => setDeleteReason(e.target.value)}
                       placeholder="e.g. Uploaded wrong file or duplicate test"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+                      className="ui-field mt-1 w-full rounded-lg px-3 py-1.5 text-xs"
                     />
                   </div>
                   <div className="flex gap-2">
@@ -422,14 +422,14 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       type="button"
                       disabled={busy}
                       onClick={() => void run('delete', () => onDelete(document.id, deleteReason))}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                      className="ui-btn-danger inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" /> Yes, delete it
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(false)}
-                      className="rounded-lg border border-slate-700 px-4 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                      className="ui-btn-outline rounded-lg px-4 py-1.5 text-xs font-medium"
                     >
                       Keep it
                     </button>

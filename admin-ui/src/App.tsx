@@ -366,7 +366,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
               type="button"
               onClick={() => void loadAll()}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+              className="ui-btn-outline inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
@@ -377,7 +377,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
             <button
               type="button"
               onClick={() => void handleSignOut()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              className="ui-btn-outline inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
             >
               <LogOut className="h-3.5 w-3.5" />
               Sign out
@@ -406,7 +406,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
             <p className="text-xs font-medium text-slate-400">Total Documents</p>
             <p className="mt-2 text-3xl font-bold text-white">{summary?.totalDocuments ?? '—'}</p>
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="ui-text-muted mt-1 text-xs">
               {summary ? `${summary.pendingReviewDocuments} awaiting your review` : 'Stored in PostgreSQL'}
             </p>
           </div>
@@ -421,12 +421,12 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
               {summary?.compliantDocuments ?? '—'}{' '}
               <span className="text-lg font-normal text-amber-400">/ {summary?.flaggedDocuments ?? '—'}</span>
             </p>
-            <p className="mt-1 text-xs text-slate-500">Local Compliance Agent audit</p>
+            <p className="ui-text-muted mt-1 text-xs">Local Compliance Agent audit</p>
           </div>
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
             <p className="text-xs font-medium text-slate-400">Frontier Escalations</p>
             <p className="mt-2 text-3xl font-bold text-amber-300">{summary?.frontierEscalatedDocuments ?? '—'}</p>
-            <p className="mt-1 text-xs text-slate-500">Opt-in advanced reasoning</p>
+            <p className="ui-text-muted mt-1 text-xs">Opt-in advanced reasoning</p>
           </div>
         </section>
 
@@ -502,7 +502,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                       setUploadFile(e.target.files?.[0] ?? null);
                       uploadIdempotencyKey.current = e.target.files?.[0] ? crypto.randomUUID() : null;
                     }}
-                    className="mt-2 block w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 file:mr-3 file:rounded-md file:border-0 file:bg-emerald-600 file:px-3 file:py-1 file:text-xs file:font-semibold file:text-white hover:file:bg-emerald-500"
+                    className="ui-field ui-field-file mt-2 block w-full rounded-lg px-3 py-2 text-sm"
                   />
                 </div>
 
@@ -514,7 +514,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     id="egress-policy"
                     value={uploadPolicy}
                     onChange={(e) => setUploadPolicy(e.target.value as DataEgressPolicy)}
-                    className="mt-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                    className="ui-field mt-2 rounded-lg px-3 py-2 text-sm"
                   >
                     <option value="LocalOnly">LocalOnly (Zero Data Egress)</option>
                     <option value="RedactedFrontier" disabled={maxPolicyIndex < 1}>
@@ -527,19 +527,19 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                 </div>
 
                 <div className="pb-2 text-xs">
-                  <label className={`flex items-center gap-2 ${cloudUnavailableReason ? 'text-slate-500' : 'text-slate-300'}`}>
+                  <label className={`flex items-center gap-2 ${cloudUnavailableReason ? 'ui-text-muted' : 'text-slate-300'}`}>
                     <input
                       type="checkbox"
                       checked={requestFrontier && !cloudUnavailableReason}
                       disabled={!!cloudUnavailableReason}
                       aria-describedby="cloud-reason"
                       onChange={(e) => setRequestFrontier(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-600 bg-slate-950 accent-emerald-500"
+                      className="h-4 w-4 rounded border-slate-500 bg-slate-950 accent-emerald-500"
                     />
                     Request Frontier Deep Analysis
                   </label>
                   {cloudUnavailableReason && (
-                    <p id="cloud-reason" className="mt-1 text-slate-500">
+                    <p id="cloud-reason" className="ui-text-muted mt-1">
                       {cloudUnavailableReason}
                     </p>
                   )}
@@ -548,7 +548,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                 <button
                   type="submit"
                   disabled={!uploadFile || uploading}
-                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="ui-btn-primary inline-flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <UploadCloud className="h-4 w-4" />
                   {uploading ? `Analyzing… ${uploadSeconds}s` : 'Analyze PDF'}
@@ -569,14 +569,14 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     Search documents
                   </label>
                   <div className="relative mt-1.5">
-                    <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-500" />
+                    <Search className="ui-text-muted pointer-events-none absolute top-2.5 left-3 h-4 w-4" />
                     <input
                       id="doc-search"
                       type="search"
                       placeholder="File name, policy or claim number, or text inside"
                       value={filters.query}
                       onChange={(e) => setFilters({ ...filters, query: e.target.value })}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pr-3 pl-9 text-sm text-slate-100"
+                      className="ui-field w-full rounded-lg py-2 pr-3 pl-9 text-sm"
                     />
                   </div>
                 </div>
@@ -588,7 +588,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     id="filter-category"
                     value={filters.category}
                     onChange={(e) => setFilters({ ...filters, category: e.target.value })}
-                    className="mt-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                    className="ui-field mt-1.5 rounded-lg px-3 py-2 text-sm"
                   >
                     <option value="">All</option>
                     {['Policy', 'ClaimReport', 'DamageAssessment', 'RepairInvoice', 'HealthPreAuth', 'DisputeAppeal', 'Unknown'].map((c) => (
@@ -606,7 +606,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     id="filter-compliance"
                     value={filters.compliance}
                     onChange={(e) => setFilters({ ...filters, compliance: e.target.value })}
-                    className="mt-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                    className="ui-field mt-1.5 rounded-lg px-3 py-2 text-sm"
                   >
                     <option value="">All</option>
                     {['Compliant', 'NeedsReview', 'NonCompliant', 'Pending'].map((c) => (
@@ -624,7 +624,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     id="filter-status"
                     value={filters.status}
                     onChange={(e) => setFilters({ ...filters, status: e.target.value })}
-                    className="mt-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                    className="ui-field mt-1.5 rounded-lg px-3 py-2 text-sm"
                   >
                     <option value="">All</option>
                     <option value="Completed">Completed</option>
@@ -641,7 +641,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     id="filter-review"
                     value={filters.review}
                     onChange={(e) => setFilters({ ...filters, review: e.target.value })}
-                    className="mt-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                    className="ui-field mt-1.5 rounded-lg px-3 py-2 text-sm"
                   >
                     <option value="">All</option>
                     <option value="AwaitingReview">Awaiting review</option>
@@ -653,7 +653,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   <button
                     type="button"
                     onClick={() => setFilters(EMPTY_FILTERS)}
-                    className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                    className="ui-btn-outline rounded-lg px-3 py-2 text-xs font-medium"
                   >
                     Clear
                   </button>
@@ -668,7 +668,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                 <table className="responsive-table text-left text-sm">
                   <caption id="documents-table-caption" className="mb-3 text-left text-sm font-semibold text-slate-200">
                     Processed Insurance Documents{' '}
-                    <span className="font-normal text-slate-500">
+                    <span className="ui-text-muted font-normal">
                       ({documents.length} of {docTotal})
                     </span>
                   </caption>
@@ -686,7 +686,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   <tbody className="divide-y divide-slate-800/80">
                     {documents.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                        <td colSpan={7} className="ui-text-muted px-4 py-8 text-center">
                           {summary ? (
                             hasFilters ? (
                               'No documents match your search.'
@@ -743,7 +743,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                                     ? 'text-emerald-300'
                                     : doc.reviewDecision === 'Rejected'
                                       ? 'text-rose-300'
-                                      : 'text-slate-500'
+                                      : 'ui-text-muted'
                                 }`}
                               >
                                 {reviewDecisionLabel(doc)}
@@ -780,7 +780,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                             <button
                               type="button"
                               onClick={() => void handleOpenDocument(doc.id)}
-                              className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                              className="ui-btn-outline rounded-lg px-3 py-1 text-xs font-medium"
                             >
                               Inspect Trace
                             </button>
@@ -797,7 +797,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     type="button"
                     onClick={() => void loadMore()}
                     disabled={loadingMore}
-                    className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                    className="ui-btn-outline rounded-lg px-4 py-2 text-xs font-medium disabled:opacity-50"
                   >
                     {loadingMore ? 'Loading…' : `Show more (${docTotal - documents.length} left)`}
                   </button>
@@ -884,7 +884,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   type="url"
                   value={localEndpoint}
                   onChange={(e) => setLocalEndpoint(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
                   required
                 />
               </div>
@@ -898,7 +898,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   type="text"
                   value={localModel}
                   onChange={(e) => setLocalModel(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
                   required
                 />
               </div>
@@ -911,7 +911,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   id="default-policy"
                   value={defaultPolicy}
                   onChange={(e) => setDefaultPolicy(e.target.value as DataEgressPolicy)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
                 >
                   <option value="LocalOnly">LocalOnly — Strict Zero Data Egress</option>
                   <option value="RedactedFrontier">RedactedFrontier — Mask KVKK PII before Frontier</option>
@@ -946,7 +946,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   type="url"
                   value={frontierEndpoint}
                   onChange={(e) => setFrontierEndpoint(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
                 />
               </div>
 
@@ -959,7 +959,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   type="text"
                   value={frontierModel}
                   onChange={(e) => setFrontierModel(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
                 />
               </div>
 
@@ -973,7 +973,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   placeholder="Leave blank to keep existing key"
                   value={frontierApiKey}
                   onChange={(e) => setFrontierApiKey(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
                 />
               </div>
 
@@ -988,7 +988,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                 <button
                   type="submit"
                   disabled={!settings}
-                  className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  className="ui-btn-primary rounded-lg px-5 py-2 text-sm font-semibold disabled:opacity-50"
                 >
                   Save Settings
                 </button>
@@ -1037,7 +1037,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => void check()}
-            className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
+            className="ui-btn-primary rounded-lg px-5 py-2 text-sm font-semibold"
           >
             Try again
           </button>

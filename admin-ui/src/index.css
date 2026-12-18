@@ -1,5 +1,179 @@
 @import "tailwindcss";
 
+/* Semantic dark-theme contrast tokens (WCAG 2.2 AA verified sRGB hex equivalents) */
+@theme {
+  --color-surface-canvas: #020618;
+  --color-surface-card: #0a1023;
+  --color-surface-elevated: #0f172b;
+  --color-surface-control: #1d293d;
+  --color-surface-control-hover: #314158;
+
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #f1f5f9;
+  --color-text-muted: #90a1b9;
+
+  --color-border-interactive: #62748e;
+  --color-border-interactive-hover: #90a1b9;
+  --color-border-selected: #00bc7d;
+
+  --color-action-primary: #007a55;
+  --color-action-primary-hover: #006045;
+  --color-action-info: #0069a8;
+  --color-action-info-hover: #00598a;
+  --color-action-danger: #c70036;
+  --color-action-danger-hover: #a50036;
+}
+
+@layer components {
+  .ui-btn-primary {
+    background-color: var(--color-action-primary);
+    color: var(--color-text-primary);
+    border: 1px solid transparent;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .ui-btn-primary:hover:not(:disabled) {
+    background-color: var(--color-action-primary-hover);
+  }
+
+  .ui-btn-info {
+    background-color: var(--color-action-info);
+    color: var(--color-text-primary);
+    border: 1px solid transparent;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .ui-btn-info:hover:not(:disabled) {
+    background-color: var(--color-action-info-hover);
+  }
+
+  .ui-btn-danger {
+    background-color: var(--color-action-danger);
+    color: var(--color-text-primary);
+    border: 1px solid transparent;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .ui-btn-danger:hover:not(:disabled) {
+    background-color: var(--color-action-danger-hover);
+  }
+
+  .ui-btn-outline {
+    background-color: var(--color-surface-elevated);
+    color: var(--color-text-secondary);
+    border: 1px solid var(--color-border-interactive);
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+
+  .ui-btn-outline:hover:not(:disabled) {
+    background-color: var(--color-surface-control);
+    border-color: var(--color-border-interactive-hover);
+    color: var(--color-text-primary);
+  }
+
+  .ui-field {
+    background-color: var(--color-surface-canvas);
+    color: var(--color-text-primary);
+    border: 1px solid var(--color-border-interactive);
+    transition: border-color 150ms ease;
+  }
+
+  .ui-field:hover:not(:disabled) {
+    border-color: var(--color-border-interactive-hover);
+  }
+
+  .ui-field::placeholder {
+    color: var(--color-text-muted);
+    opacity: 1;
+  }
+
+  .ui-field-file::file-selector-button {
+    margin-inline-end: 0.75rem;
+    border-radius: 0.375rem;
+    border: 1px solid transparent;
+    background-color: var(--color-action-primary);
+    padding: 0.25rem 0.75rem;
+    font-size: 0.75rem;
+    line-height: 1rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+    cursor: pointer;
+    transition: background-color 150ms ease;
+  }
+
+  .ui-field-file:hover::file-selector-button {
+    background-color: var(--color-action-primary-hover);
+  }
+
+  .ui-text-muted {
+    color: var(--color-text-muted);
+  }
+
+  .ui-card-selectable {
+    background-color: var(--color-surface-canvas);
+    color: var(--color-text-secondary);
+    border: 1px solid var(--color-border-interactive);
+    transition: border-color 150ms ease, background-color 150ms ease;
+  }
+
+  .ui-card-selectable:hover:not(:disabled) {
+    border-color: var(--color-border-interactive-hover);
+  }
+
+  .ui-card-selectable-active {
+    border-color: var(--color-border-selected);
+    background-color: #041822;
+  }
+
+  .ui-btn-primary:focus-visible,
+  .ui-btn-info:focus-visible,
+  .ui-btn-danger:focus-visible,
+  .ui-btn-outline:focus-visible,
+  .ui-field:focus-visible,
+  .ui-card-selectable:focus-visible {
+    outline: 2px solid var(--color-border-interactive-hover);
+    outline-offset: 2px;
+  }
+}
+
+@media (forced-colors: active) {
+  .ui-btn-primary,
+  .ui-btn-info,
+  .ui-btn-danger,
+  .ui-btn-outline,
+  .ui-field,
+  .ui-card-selectable {
+    border: 1px solid ButtonBorder;
+  }
+
+  .ui-field-file::file-selector-button {
+    border: 1px solid ButtonBorder;
+  }
+
+  .ui-text-muted {
+    color: CanvasText;
+  }
+
+  .ui-card-selectable-active {
+    border: 2px solid Highlight;
+  }
+
+  .ui-btn-primary:focus-visible,
+  .ui-btn-info:focus-visible,
+  .ui-btn-danger:focus-visible,
+  .ui-btn-outline:focus-visible,
+  .ui-field:focus-visible,
+  .ui-card-selectable:focus-visible,
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 /* Modern Web Guidance: responsive-table */
 .table-wrapper {
   overflow: auto;
