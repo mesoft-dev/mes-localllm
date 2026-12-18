@@ -397,6 +397,12 @@ public static class CaseEndpoints
             AppDbContext db,
             CancellationToken ct) =>
         {
+            var actorCtx = GovernanceEndpoints.GetActor(http);
+            if (actorCtx.Role is not (UserRole.Admin or UserRole.Specialist))
+            {
+                return Results.Forbid();
+            }
+
             if (!Enum.TryParse<ReviewDecision>(req.Decision, true, out var decision) || !Enum.IsDefined(decision))
             {
                 return Results.BadRequest(new { error = "Decision must be Approved, Rejected or Pending." });
@@ -414,6 +420,11 @@ public static class CaseEndpoints
                 return Results.NotFound();
             }
 
+            if (!AccessControlRules.CanWriteResource(actorCtx, reviewCase.TeamId))
+            {
+                return Results.Forbid();
+            }
+
             if (reviewCase.ProcessingStatus != ProcessingStatus.Completed)
             {
                 return Results.Conflict(new { error = "Only analyzed cases can be reviewed." });
@@ -429,12 +440,6 @@ public static class CaseEndpoints
                 reviewCase.EvaluationOutcome is RuleOutcome.Mismatch or RuleOutcome.Unknown)
             {
                 return Results.BadRequest(new { error = $"A written note is required to approve a case with '{reviewCase.EvaluationOutcome}' rule findings." });
-            }
-
-            var actorCtx = GovernanceEndpoints.GetActor(http);
-            if (!AccessControlRules.CanWriteResource(actorCtx, reviewCase.TeamId))
-            {
-                return Results.Forbid();
             }
 
             var actor = actorCtx.Username;
