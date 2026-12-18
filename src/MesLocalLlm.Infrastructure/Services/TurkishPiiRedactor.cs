@@ -38,6 +38,12 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
     [GeneratedRegex(@"^\s*(?:[\p{L} ()/.\-]{2,40}:|--- page )")]
     private static partial Regex NewFieldLine();
 
+    [GeneratedRegex(@"\S+", RegexOptions.Compiled)]
+    private static partial Regex NonWhitespaceRegex();
+
+    // Labels that PDF text extraction can glue directly onto the end of a name.
+    private static readonly string[] GluedLabels = ["tckn", "telefon"];
+
     // Second words that show the first one belonged to a label, as in "Police No" or "Hasar Dosya".
     private static readonly HashSet<string> LabelSecondWords = ["no", "numarasi", "dosya", "kimlik", "kodu", "tarihi", "yeri"];
 
@@ -117,14 +123,7 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
             }
         }
 
-        var parts = names.SelectMany(n => n.Split(' ', StringSplitOptions.RemoveEmptyEntries)).Where(p => p.Length >= 3);
-        foreach (var name in names.Concat(parts).Distinct().OrderByDescending(n => n.Length))
-        {
-            foreach (Match m in Regex.Matches(folded, $@"(?<!\p{{L}}){Regex.Escape(name)}(?!\p{{L}})"))
-            {
-                spans.Add((m.Index, m.Length, "NAME"));
-            }
-        }
+        AddNameMatchSpans(folded, names, spans);
 
         var result = new System.Text.StringBuilder();
         var end = 0;
@@ -142,6 +141,142 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
         }
 
         return result.Append(text, end, text.Length - end).ToString();
+    }
+
+    /// <summary>
+    /// Scans the folded document once across contiguous letter runs to match all extracted full names
+    /// and 3+ character tokens with Unicode letter-boundary semantics equivalent to <c>(?&lt;!\p{L})...(?!\p{L})</c>.
+    /// </summary>
+    private static void AddNameMatchSpans(string folded, List<string> names, List<(int Start, int Length, string Type)> spans)
+    {
+        if (names.Count == 0)
+        {
+            return;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var singleTokens = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, List<string>>? multiTokenByLead = null;
+        List<string>? nonLetterStartCandidates = null;
+
+        void AddCandidate(string candidate)
+        {
+            if (!seen.Add(candidate))
+            {
+                return;
+            }
+
+            if (!char.IsLetter(candidate[0]))
+            {
+                (nonLetterStartCandidates ??= []).Add(candidate);
+                return;
+            }
+
+            var leadEnd = 1;
+            while (leadEnd < candidate.Length && char.IsLetter(candidate[leadEnd]))
+            {
+                leadEnd++;
+            }
+
+            if (leadEnd == candidate.Length)
+            {
+                singleTokens.Add(candidate);
+                return;
+            }
+
+            var lead = candidate[..leadEnd];
+            multiTokenByLead ??= new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            if (!multiTokenByLead.TryGetValue(lead, out var list))
+            {
+                list = [];
+                multiTokenByLead[lead] = list;
+            }
+
+            list.Add(candidate);
+        }
+
+        foreach (var name in names)
+        {
+            AddCandidate(name);
+            foreach (var part in name.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part.Length >= 3)
+                {
+                    AddCandidate(part);
+                }
+            }
+        }
+
+        var foldedSpan = folded.AsSpan();
+        var hasSingles = singleTokens.Count > 0;
+        var singleLookup = hasSingles ? singleTokens.GetAlternateLookup<ReadOnlySpan<char>>() : default;
+        var hasMulti = multiTokenByLead is { Count: > 0 };
+        var multiLookup = hasMulti ? multiTokenByLead!.GetAlternateLookup<ReadOnlySpan<char>>() : default;
+
+        if (hasSingles || hasMulti)
+        {
+            var i = 0;
+            while (i < foldedSpan.Length)
+            {
+                if (!char.IsLetter(foldedSpan[i]))
+                {
+                    i++;
+                    continue;
+                }
+
+                var runStart = i;
+                i++;
+                while (i < foldedSpan.Length && char.IsLetter(foldedSpan[i]))
+                {
+                    i++;
+                }
+
+                var token = foldedSpan[runStart..i];
+
+                if (hasSingles && singleLookup.Contains(token))
+                {
+                    spans.Add((runStart, token.Length, "NAME"));
+                }
+
+                if (hasMulti && multiLookup.TryGetValue(token, out var candidates))
+                {
+                    var remaining = foldedSpan[runStart..];
+                    foreach (var candidate in candidates)
+                    {
+                        if (remaining.StartsWith(candidate, StringComparison.Ordinal))
+                        {
+                            var matchEnd = runStart + candidate.Length;
+                            if (matchEnd == foldedSpan.Length || !char.IsLetter(foldedSpan[matchEnd]))
+                            {
+                                spans.Add((runStart, candidate.Length, "NAME"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (nonLetterStartCandidates is not null)
+        {
+            foreach (var candidate in nonLetterStartCandidates)
+            {
+                var pos = 0;
+                while ((pos = folded.IndexOf(candidate, pos, StringComparison.Ordinal)) >= 0)
+                {
+                    var matchEnd = pos + candidate.Length;
+                    if ((pos == 0 || !char.IsLetter(folded[pos - 1]))
+                        && (matchEnd == folded.Length || !char.IsLetter(folded[matchEnd])))
+                    {
+                        spans.Add((pos, candidate.Length, "NAME"));
+                        pos = matchEnd;
+                    }
+                    else
+                    {
+                        pos++;
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>The lines a wrapped value continues on, up to the next field, blank line or column break.</summary>
@@ -177,7 +312,7 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
 
         // PDF text can glue the next label onto the name.
         var cut = false;
-        foreach (var glued in new[] { "tckn", "telefon" })
+        foreach (var glued in GluedLabels)
         {
             var at = text.IndexOf(glued, StringComparison.Ordinal);
             if (at >= 0)
@@ -188,7 +323,7 @@ public sealed partial class TurkishPiiRedactor : IPiiRedactor
         }
 
         // Positions are kept so that the result is exactly the start of the captured value.
-        var words = Regex.Matches(text, @"\S+").ToList();
+        var words = NonWhitespaceRegex().Matches(text).ToList();
         var beforeLabel = !cut && folded.AsSpan(value.Index + value.Length).StartsWith(":");
 
         // An empty field followed by the next one, as in "Sigortali: Police No: ...".
