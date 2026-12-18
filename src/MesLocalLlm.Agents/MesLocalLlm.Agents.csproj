@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -8,6 +8,10 @@
   <ItemGroup>
     <ProjectReference Include="..\MesLocalLlm.Core\MesLocalLlm.Core.csproj" />
     <ProjectReference Include="..\MesLocalLlm.Infrastructure\MesLocalLlm.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MesLocalLlm.Tests" />
   </ItemGroup>
 
   <ItemGroup>

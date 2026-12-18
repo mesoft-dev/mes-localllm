@@ -930,6 +930,7 @@ api.MapPut("/settings", async (
     HttpContext http,
     ISettingsService settingsService,
     AppDbContext db,
+    IConfiguration configuration,
     CancellationToken ct) =>
 {
     var actor = GovernanceEndpoints.GetActor(http);
@@ -938,7 +939,8 @@ api.MapPut("/settings", async (
         return Results.Forbid();
     }
 
-    var problem = ValidateSettings(req);
+    var allowedFrontierHosts = ReadFrontierAllowedHosts(configuration);
+    var problem = ValidateSettings(req, allowedFrontierHosts);
     if (problem is not null)
     {
         return Results.BadRequest(new { error = problem });
@@ -1039,16 +1041,36 @@ static SystemSettingsDto ToSettingsDto(SystemSettings s)
         s.UpdatedAtUtc);
 }
 
-static string? ValidateSettings(UpdateSystemSettingsRequest req)
+static IReadOnlyList<string> ReadFrontierAllowedHosts(IConfiguration configuration)
+{
+    var section = configuration.GetSection("Llm:FrontierAllowedHosts");
+    var items = section.GetChildren()
+        .Select(c => c.Value?.Trim())
+        .Where(v => !string.IsNullOrWhiteSpace(v))
+        .Select(v => v!)
+        .ToList();
+
+    if (items.Count == 0 && !string.IsNullOrWhiteSpace(section.Value))
+    {
+        items.AddRange(section.Value
+            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
+
+    return items;
+}
+
+static string? ValidateSettings(UpdateSystemSettingsRequest req, IReadOnlyCollection<string>? allowedFrontierHosts = null)
 {
     if (!GovernanceRules.IsLocalNetworkUrl(req.LocalLlmEndpoint) || req.LocalLlmEndpoint.Length > 300)
     {
         return "Local endpoint must be an http(s) address on this computer or your private network.";
     }
 
-    if (!GovernanceRules.IsHttpUrl(req.FrontierEndpoint) || req.FrontierEndpoint.Length > 300)
+    if (!GovernanceRules.IsAllowedFrontierUrl(req.FrontierEndpoint, allowedFrontierHosts) || req.FrontierEndpoint.Length > 300)
     {
-        return "Frontier endpoint must be a valid http(s) address.";
+        return allowedFrontierHosts is { Count: > 0 }
+            ? "Frontier endpoint must be a valid https:// address on an allowed host."
+            : "Frontier endpoint must be a valid public https:// address.";
     }
 
     if (string.IsNullOrWhiteSpace(req.LocalLlmModel) || req.LocalLlmModel.Length > 120 ||
