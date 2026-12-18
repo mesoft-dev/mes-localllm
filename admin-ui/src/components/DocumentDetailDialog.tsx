@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ShieldCheck, Globe, Cpu, AlertTriangle, X, Trash2, ExternalLink } from 'lucide-react';
 import { api } from '../api';
 import type { DataEgressPolicy, DocumentDetail, FrontierPreviewResponse, ReviewDecision } from '../types';
+import { FormField } from './FormField';
 
 interface Props {
   document: DocumentDetail | null;
@@ -253,27 +254,30 @@ export function DocumentDetailDialog({
                 </p>
                 {document.reviewNote && <p className="mt-1 text-slate-300">“{document.reviewNote}”</p>}
 
-                <label htmlFor="review-note" className="mt-3 block text-xs font-medium text-slate-300">
-                  Note (needed to reject{document.approvalNoteReason ? ', and to approve this document' : ''})
-                </label>
-                {document.approvalNoteReason && (
-                  <p className="mt-1 text-xs text-amber-300">
-                    Approving needs a note because {document.approvalNoteReason}.
-                  </p>
-                )}
-                <textarea
+                <FormField
                   id="review-note"
-                  rows={2}
-                  maxLength={1000}
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
-                />
-                {actionError?.where === 'review' && (
-                  <p role="alert" className="mt-2 text-xs text-rose-300">
-                    {actionError.text}
-                  </p>
-                )}
+                  label={`Note (needed to reject${document.approvalNoteReason ? ', and to approve this document' : ''})`}
+                  hint={
+                    document.approvalNoteReason
+                      ? `Approving needs a note because ${document.approvalNoteReason}.`
+                      : undefined
+                  }
+                  hintClassName="mt-1 text-xs text-amber-300"
+                  error={actionError?.where === 'review' ? actionError.text : undefined}
+                  errorClassName="mt-2 text-xs text-rose-300"
+                  className="mt-3"
+                >
+                  {(controlProps) => (
+                    <textarea
+                      {...controlProps}
+                      rows={2}
+                      maxLength={1000}
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
+                    />
+                  )}
+                </FormField>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"

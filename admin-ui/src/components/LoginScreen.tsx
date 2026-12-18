@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { api } from '../api';
 import { PageShell } from './PageShell';
+import { FormField } from './FormField';
 
 interface Props {
   /** True until the first account exists: the person creates it instead of signing in. */
@@ -10,17 +11,18 @@ interface Props {
 }
 
 export function LoginScreen({ setupRequired, onSignedIn }: Props) {
+  const formErrorId = useId();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ kind: 'mismatch' | 'submit'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     if (setupRequired && password !== confirm) {
-      setError('The two passwords are not the same.');
+      setError({ kind: 'mismatch', text: 'The two passwords are not the same.' });
       return;
     }
     setBusy(true);
@@ -28,13 +30,15 @@ export function LoginScreen({ setupRequired, onSignedIn }: Props) {
       const status = setupRequired ? await api.setupAccount(username, password) : await api.login(username, password);
       onSignedIn(status.username ?? username);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed.');
+      setError({ kind: 'submit', text: err instanceof Error ? err.message : 'Sign-in failed.' });
     } finally {
       setBusy(false);
     }
   };
 
   const field = 'ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm';
+  const isMismatch = error?.kind === 'mismatch';
+  const isSubmitError = error?.kind === 'submit';
 
   return (
     <PageShell variant="centered">
@@ -51,60 +55,78 @@ export function LoginScreen({ setupRequired, onSignedIn }: Props) {
 
         {setupRequired && (
           <p className="text-xs text-slate-400">
-            No account exists yet. The first one you create here becomes the account for this installation. Use at least 10
-            characters for the password.
+            No account exists yet. The first one you create here becomes the account for this installation.
           </p>
         )}
 
         {error && (
-          <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
-            {error}
+          <p
+            id={formErrorId}
+            role="alert"
+            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-sm text-rose-200"
+          >
+            {error.text}
           </p>
         )}
 
-        <div>
-          <label htmlFor="login-user" className="block text-xs font-medium text-slate-300">
-            User name
-          </label>
-          <input
-            id="login-user"
-            autoComplete="username"
-            autoFocus
-            required
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            className={field}
-          />
-        </div>
-        <div>
-          <label htmlFor="login-password" className="block text-xs font-medium text-slate-300">
-            Password
-          </label>
-          <input
-            id="login-password"
-            type="password"
-            autoComplete={setupRequired ? 'new-password' : 'current-password'}
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className={field}
-          />
-        </div>
-        {setupRequired && (
-          <div>
-            <label htmlFor="login-confirm" className="block text-xs font-medium text-slate-300">
-              Repeat the password
-            </label>
+        <FormField
+          id="login-user"
+          label="User name"
+          invalid={isSubmitError}
+          describedBy={isSubmitError ? formErrorId : undefined}
+        >
+          {(controlProps) => (
             <input
-              id="login-confirm"
-              type="password"
-              autoComplete="new-password"
+              {...controlProps}
+              autoComplete="username"
+              autoFocus
               required
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
               className={field}
             />
-          </div>
+          )}
+        </FormField>
+
+        <FormField
+          id="login-password"
+          label="Password"
+          hint={setupRequired ? 'Use at least 10 characters for the password.' : undefined}
+          invalid={Boolean(error)}
+          describedBy={error ? formErrorId : undefined}
+        >
+          {(controlProps) => (
+            <input
+              {...controlProps}
+              type="password"
+              autoComplete={setupRequired ? 'new-password' : 'current-password'}
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className={field}
+            />
+          )}
+        </FormField>
+
+        {setupRequired && (
+          <FormField
+            id="login-confirm"
+            label="Repeat the password"
+            invalid={isMismatch}
+            describedBy={isMismatch ? formErrorId : undefined}
+          >
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                type="password"
+                autoComplete="new-password"
+                required
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                className={field}
+              />
+            )}
+          </FormField>
         )}
 
         <button

@@ -14,6 +14,7 @@ import {
 import { api } from '../api';
 import { ResponsiveDataTable } from './ResponsiveDataTable';
 import { StatusBanner } from './StatusBanner';
+import { FormField } from './FormField';
 import type {
   CaseDetail,
   CaseFieldEvidenceItem,
@@ -470,8 +471,11 @@ export function CasesWorkspace({ onError }: Props) {
                             </ul>
                           )}
                           {canAttachMore && (
-                            <label className="ui-btn-outline mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium">
-                              <Upload className="h-3.5 w-3.5" /> Attach PDF
+                            <label className="ui-btn-outline mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium focus-within:ring-2 focus-within:ring-emerald-400">
+                              <Upload aria-hidden="true" className="h-3.5 w-3.5" />
+                              <span>
+                                Attach PDF<span className="sr-only"> for {role.label}</span>
+                              </span>
                               <input
                                 type="file"
                                 accept=".pdf,application/pdf"
@@ -563,7 +567,7 @@ export function CasesWorkspace({ onError }: Props) {
                     <ResponsiveDataTable ariaLabel={`Extracted Table — ${role.label}`} tableClassName="text-left text-xs">
                         <thead className="bg-slate-900 text-slate-400 uppercase">
                           <tr>
-                            <th scope="col" className="border-b border-slate-800 px-3 py-2">#</th>
+                            <th scope="col" className="border-b border-slate-800 px-3 py-2">Row</th>
                             {columns.map((col) => (
                               <th key={col.key} scope="col" className="border-b border-slate-800 px-3 py-2">
                                 {col.label}
@@ -758,14 +762,21 @@ export function CasesWorkspace({ onError }: Props) {
                   <h3 className="font-semibold tracking-wider text-slate-400 uppercase">
                     Step 3 — Human Decision (Final approval stays with the specialist)
                   </h3>
-                  <textarea
-                    rows={2}
-                    maxLength={1000}
-                    value={reviewNote}
-                    onChange={(e) => setReviewNote(e.target.value)}
-                    placeholder="Decision note (required to reject or to approve with Mismatch/Unknown findings)"
-                    className="ui-field w-full rounded-lg px-3 py-2"
-                  />
+                  <FormField
+                    label="Decision note"
+                    hint="Required to reject or to approve with Mismatch/Unknown findings."
+                  >
+                    {(controlProps) => (
+                      <textarea
+                        {...controlProps}
+                        rows={2}
+                        maxLength={1000}
+                        value={reviewNote}
+                        onChange={(e) => setReviewNote(e.target.value)}
+                        className="ui-field mt-1.5 w-full rounded-lg px-3 py-2"
+                      />
+                    )}
+                  </FormField>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
