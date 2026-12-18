@@ -30,6 +30,7 @@ import { DocumentDetailDialog } from './components/DocumentDetailDialog';
 import { LoginScreen } from './components/LoginScreen';
 import { AccountSection } from './components/AccountSection';
 import { CasesWorkspace } from './components/CasesWorkspace';
+import { ResponsiveDataTable } from './components/ResponsiveDataTable';
 import { EMPTY_FILTERS, reviewDecisionLabel, statusOrVerdictLabel } from './documentFilters';
 import { createLatestOnly } from './latestOnly';
 import { loadAuditLogs } from './auditLogs';
@@ -359,7 +360,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
               <Lock className="h-3.5 w-3.5" />
               Default Policy: {settings ? normalizePolicy(settings.defaultEgressPolicy) : 'unknown'}
@@ -491,7 +492,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
               className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
             >
               <div className="flex flex-wrap items-end justify-between gap-4">
-                <div className="min-w-[240px] flex-1">
+                <div className="min-w-0 w-full sm:flex-1">
                   <label htmlFor="pdf-file" className="block text-xs font-semibold text-slate-300">
                     Upload Turkish Insurance PDF (MesGuard Sigorta)
                   </label>
@@ -508,7 +509,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0 w-full sm:w-auto">
                   <label htmlFor="egress-policy" className="block text-xs font-semibold text-slate-300">
                     Data Egress Policy
                   </label>
@@ -516,7 +517,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     id="egress-policy"
                     value={uploadPolicy}
                     onChange={(e) => setUploadPolicy(e.target.value as DataEgressPolicy)}
-                    className="mt-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                    className="mt-2 w-full max-w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
                   >
                     <option value="LocalOnly">LocalOnly (Zero Data Egress)</option>
                     <option value="RedactedFrontier" disabled={maxPolicyIndex < 1}>
@@ -551,7 +552,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
 
             <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
               <div role="search" className="mb-4 flex flex-wrap items-end gap-3">
-                <div className="min-w-[220px] flex-1">
+                <div className="min-w-0 w-full sm:flex-1">
                   <label htmlFor="doc-search" className="block text-xs font-semibold text-slate-300">
                     Search documents
                   </label>
@@ -646,19 +647,17 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                   </button>
                 )}
               </div>
-              <div
-                tabIndex={0}
-                role="region"
-                aria-labelledby="documents-table-caption"
-                className="table-wrapper"
-              >
-                <table className="responsive-table text-left text-sm">
-                  <caption id="documents-table-caption" className="mb-3 text-left text-sm font-semibold text-slate-200">
+              <ResponsiveDataTable
+                captionId="documents-table-caption"
+                caption={
+                  <>
                     Processed Insurance Documents{' '}
                     <span className="font-normal text-slate-500">
                       ({documents.length} of {docTotal})
                     </span>
-                  </caption>
+                  </>
+                }
+              >
                   <thead className="bg-slate-900 text-xs tracking-wider text-slate-400 uppercase">
                     <tr>
                       <th scope="col" className="border-b border-slate-800 px-4 py-3">Document</th>
@@ -776,8 +775,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                       ))
                     )}
                   </tbody>
-                </table>
-              </div>
+              </ResponsiveDataTable>
               {documents.length < docTotal && (
                 <div className="mt-4 text-center">
                   <button
@@ -803,11 +801,10 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                 <span>Audit &amp; egress logs are restricted to Admin and Auditor accounts.</span>
               </div>
             ) : (
-            <div tabIndex={0} role="region" aria-labelledby="audit-logs-caption" className="table-wrapper">
-              <table className="responsive-table text-left text-sm">
-                <caption id="audit-logs-caption" className="mb-3 text-left text-sm font-semibold text-slate-200">
-                  Governance, Agent Execution & Data Egress Audit Logs
-                </caption>
+            <ResponsiveDataTable
+              captionId="audit-logs-caption"
+              caption="Governance, Agent Execution & Data Egress Audit Logs"
+            >
                 <thead className="bg-slate-900 text-xs tracking-wider text-slate-400 uppercase">
                   <tr>
                     <th scope="col" className="border-b border-slate-800 px-4 py-3">Event</th>
@@ -846,8 +843,7 @@ function MainApp({ username, onSignedOut }: { username: string; onSignedOut: () 
                     </tr>
                   ))}
                 </tbody>
-              </table>
-            </div>
+            </ResponsiveDataTable>
             )}
           </section>
         )}
