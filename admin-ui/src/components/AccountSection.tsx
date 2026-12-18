@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ApiError, api } from '../api';
+import { useLiveAnnouncer } from './LiveAnnouncer';
 
 interface Props {
   username: string;
@@ -8,17 +9,23 @@ interface Props {
 }
 
 export function AccountSection({ username, onSessionEnded }: Props) {
+  const { announce } = useLiveAnnouncer();
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [repeat, setRepeat] = useState('');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const showMessage = (ok: boolean, text: string) => {
+    setMessage({ ok, text });
+    announce(text, ok ? 'polite' : 'assertive');
+  };
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setMessage(null);
     if (next !== repeat) {
-      setMessage({ ok: false, text: 'The two new passwords are not the same.' });
+      showMessage(false, 'The two new passwords are not the same.');
       return;
     }
     setBusy(true);
@@ -27,13 +34,13 @@ export function AccountSection({ username, onSessionEnded }: Props) {
       setCurrent('');
       setNext('');
       setRepeat('');
-      setMessage({ ok: true, text: 'Password changed. Any other signed-in browsers were signed out.' });
+      showMessage(true, 'Password changed. Any other signed-in browsers were signed out.');
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onSessionEnded();
         return;
       }
-      setMessage({ ok: false, text: err instanceof Error ? err.message : 'Could not change the password.' });
+      showMessage(false, err instanceof Error ? err.message : 'Could not change the password.');
     } finally {
       setBusy(false);
     }
@@ -75,7 +82,7 @@ export function AccountSection({ username, onSessionEnded }: Props) {
       </div>
       <div className="flex items-center justify-between">
         {message ? (
-          <span role="status" className={`text-xs ${message.ok ? 'text-emerald-400' : 'text-rose-300'}`}>
+          <span className={`text-xs ${message.ok ? 'text-emerald-400' : 'text-rose-300'}`}>
             {message.text}
           </span>
         ) : (
