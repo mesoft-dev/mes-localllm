@@ -80,6 +80,96 @@ public sealed class RetentionAndLegalHoldTests
         }
     }
 
+    [Fact]
+    public async Task ReplayTombstonesAsync_WhenPdfOnlyTombstoneTargetsLegalHoldDocument_PreservesDocumentFileUntilHoldReleased()
+    {
+        using var fixture = new TestDatabase();
+        var heldDoc = new InsuranceDocument
+        {
+            FileName = "held_litigation.pdf",
+            Sha256Hash = "h-held-replay",
+            ExtractedText = "Litigation text",
+            Status = ProcessingStatus.Completed,
+            LegalHold = true,
+            LegalHoldReason = "Active dispute"
+        };
+
+        await using (var seedDb = fixture.CreateContext())
+        {
+            seedDb.Documents.Add(heldDoc);
+            seedDb.DocumentFiles.Add(new DocumentFile { DocumentId = heldDoc.Id, Content = [0x25, 0x50, 0x44, 0x46] });
+            seedDb.DeletionTombstones.Add(new DeletionTombstone
+            {
+                DocumentId = heldDoc.Id,
+                Sha256Hash = heldDoc.Sha256Hash,
+                Scope = "PdfOnly",
+                Actor = "admin",
+                Reason = "Prior retention purge",
+                DeletedAtUtc = DateTimeOffset.UtcNow.AddDays(-1)
+            });
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using (var replayDb = fixture.CreateContext())
+        {
+            var service = new RetentionService(replayDb);
+            var report = await service.ReplayTombstonesAsync("admin");
+            var remainingFile = await replayDb.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == heldDoc.Id);
+
+            Assert.Equal(1, report.TombstonesChecked);
+            Assert.Equal(0, report.PdfsReDeleted);
+            Assert.NotNull(remainingFile);
+
+            // Once legal hold is released, replaying tombstones removes the PDF as expected.
+            Assert.True(await service.SetLegalHoldAsync(heldDoc.Id, hold: false, reason: null, actor: "admin"));
+            var replayAfterRelease = await service.ReplayTombstonesAsync("admin");
+            Assert.Equal(1, replayAfterRelease.PdfsReDeleted);
+            Assert.Null(await replayDb.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == heldDoc.Id));
+        }
+    }
+
+    [Fact]
+    public async Task ReplayTombstonesAsync_WithMixedHeldAndUnheldPdfOnlyTombstones_OnlyDeletesUnheldPdf()
+    {
+        using var fixture = new TestDatabase();
+        var heldDoc = new InsuranceDocument
+        {
+            FileName = "held_mixed.pdf",
+            Sha256Hash = "h-held-mixed",
+            ExtractedText = "Held text",
+            Status = ProcessingStatus.Completed,
+            LegalHold = true
+        };
+        var unheldDoc = new InsuranceDocument
+        {
+            FileName = "unheld_mixed.pdf",
+            Sha256Hash = "h-unheld-mixed",
+            ExtractedText = "Unheld text",
+            Status = ProcessingStatus.Completed,
+            LegalHold = false
+        };
+
+        await using (var seedDb = fixture.CreateContext())
+        {
+            seedDb.Documents.AddRange(heldDoc, unheldDoc);
+            seedDb.DocumentFiles.AddRange(
+                new DocumentFile { DocumentId = heldDoc.Id, Content = [1, 2, 3] },
+                new DocumentFile { DocumentId = unheldDoc.Id, Content = [4, 5, 6] });
+            seedDb.DeletionTombstones.AddRange(
+                new DeletionTombstone { DocumentId = heldDoc.Id, Sha256Hash = heldDoc.Sha256Hash, Scope = "PdfOnly", Actor = "admin" },
+                new DeletionTombstone { DocumentId = unheldDoc.Id, Sha256Hash = unheldDoc.Sha256Hash, Scope = "PdfOnly", Actor = "admin" });
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using var replayDb = fixture.CreateContext();
+        var report = await new RetentionService(replayDb).ReplayTombstonesAsync("admin");
+
+        Assert.Equal(2, report.TombstonesChecked);
+        Assert.Equal(1, report.PdfsReDeleted);
+        Assert.NotNull(await replayDb.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == heldDoc.Id));
+        Assert.Null(await replayDb.DocumentFiles.AsNoTracking().FirstOrDefaultAsync(f => f.DocumentId == unheldDoc.Id));
+    }
+
     private static async Task<(Guid ExpiredId, Guid HeldId, Guid FreshId)> SeedRetentionFixturesAsync(
         TestDatabase fixture,
         DateTimeOffset now)
