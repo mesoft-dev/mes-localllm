@@ -1,25 +1,48 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ShieldCheck, Globe, Cpu, AlertTriangle, X, Trash2, ExternalLink } from 'lucide-react';
+import { Icon } from './Icon';
 import { api } from '../api';
-import type { DocumentDetail, ReviewDecision } from '../types';
+import type { DataEgressPolicy, DocumentDetail, FrontierPreviewResponse, ReviewDecision } from '../types';
+import { FormField } from './FormField';
 
 interface Props {
   document: DocumentDetail | null;
+  defaultEgressPolicy?: DataEgressPolicy;
   onClose: () => void;
   onReview: (id: string, decision: ReviewDecision, note: string) => Promise<void>;
   onDelete: (id: string, reason?: string) => Promise<void>;
+  onEscalate?: (
+    id: string,
+    contentDigest: string,
+    policyVersion: string,
+    egressPolicy: DataEgressPolicy
+  ) => Promise<void>;
 }
 
-export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: Props) {
+export function DocumentDetailDialog({
+  document,
+  defaultEgressPolicy = 'LocalOnly',
+  onClose,
+  onReview,
+  onDelete,
+  onEscalate
+}: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   // Each error is shown next to the action that caused it, and nowhere else.
-  const [actionError, setActionError] = useState<{ where: 'review' | 'delete'; text: string } | null>(null);
+  const [actionError, setActionError] = useState<{ where: 'review' | 'delete' | 'frontier'; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteReason, setDeleteReason] = useState('');
   const [showPdf, setShowPdf] = useState(false);
+  const [frontierPolicy, setFrontierPolicy] = useState<DataEgressPolicy>('RedactedFrontier');
+  const [frontierPreview, setFrontierPreview] = useState<FrontierPreviewResponse | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const deleteTriggerRef = useRef<HTMLButtonElement>(null);
+  const keepItBtnRef = useRef<HTMLButtonElement>(null);
+  const prevConfirmDeleteRef = useRef(false);
+  const prevDocumentIdRef = useRef<string | undefined>(undefined);
 
   // A different document starts with a clean form.
   const documentId = document?.id;
@@ -29,9 +52,34 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
     setConfirmDelete(false);
     setDeleteReason('');
     setShowPdf(false);
-  }, [documentId]);
+    setFrontierPreview(null);
+    setFrontierPolicy(defaultEgressPolicy === 'AllowFrontier' ? 'AllowFrontier' : 'RedactedFrontier');
+  }, [documentId, defaultEgressPolicy]);
 
-  const run = async (where: 'review' | 'delete', action: () => Promise<void>) => {
+  useEffect(() => {
+    const sameDocument = documentId !== undefined && prevDocumentIdRef.current === documentId;
+    const wasConfirming = prevConfirmDeleteRef.current;
+    prevDocumentIdRef.current = documentId;
+
+    if (!sameDocument) {
+      prevConfirmDeleteRef.current = false;
+      return;
+    }
+
+    prevConfirmDeleteRef.current = confirmDelete;
+
+    if (confirmDelete && !wasConfirming) {
+      if (keepItBtnRef.current?.isConnected) {
+        keepItBtnRef.current.focus();
+      }
+    } else if (!confirmDelete && wasConfirming) {
+      if (deleteTriggerRef.current?.isConnected) {
+        deleteTriggerRef.current.focus();
+      }
+    }
+  }, [confirmDelete, documentId]);
+
+  const run = async (where: 'review' | 'delete' | 'frontier', action: () => Promise<void>) => {
     setBusy(true);
     setActionError(null);
     try {
@@ -42,6 +90,20 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
       setActionError({ where, text: err instanceof Error ? err.message : 'That did not work.' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleLoadPreview = async () => {
+    if (!document) return;
+    setLoadingPreview(true);
+    setActionError(null);
+    try {
+      const preview = await api.getFrontierPreview(document.id, frontierPolicy);
+      setFrontierPreview(preview);
+    } catch (err) {
+      setActionError({ where: 'frontier', text: err instanceof Error ? err.message : 'Could not load Frontier preview.' });
+    } finally {
+      setLoadingPreview(false);
     }
   };
 
@@ -123,7 +185,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                 aria-label="Close document details"
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
               >
-                <X className="h-5 w-5" />
+                <Icon icon={X} className="h-5 w-5" />
               </button>
             </form>
           </header>
@@ -193,33 +255,36 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                 </p>
                 {document.reviewNote && <p className="mt-1 text-slate-300">“{document.reviewNote}”</p>}
 
-                <label htmlFor="review-note" className="mt-3 block text-xs font-medium text-slate-300">
-                  Note (needed to reject{document.approvalNoteReason ? ', and to approve this document' : ''})
-                </label>
-                {document.approvalNoteReason && (
-                  <p className="mt-1 text-xs text-amber-300">
-                    Approving needs a note because {document.approvalNoteReason}.
-                  </p>
-                )}
-                <textarea
+                <FormField
                   id="review-note"
-                  rows={2}
-                  maxLength={1000}
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
-                />
-                {actionError?.where === 'review' && (
-                  <p role="alert" className="mt-2 text-xs text-rose-300">
-                    {actionError.text}
-                  </p>
-                )}
+                  label={`Note (needed to reject${document.approvalNoteReason ? ', and to approve this document' : ''})`}
+                  hint={
+                    document.approvalNoteReason
+                      ? `Approving needs a note because ${document.approvalNoteReason}.`
+                      : undefined
+                  }
+                  hintClassName="mt-1 text-xs text-amber-300"
+                  error={actionError?.where === 'review' ? actionError.text : undefined}
+                  errorClassName="mt-2 text-xs text-rose-300"
+                  className="mt-3"
+                >
+                  {(controlProps) => (
+                    <textarea
+                      {...controlProps}
+                      rows={2}
+                      maxLength={1000}
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      className="ui-field mt-1.5 w-full rounded-lg px-3 py-2 text-sm"
+                    />
+                  )}
+                </FormField>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void run('review', () => onReview(document.id, 'Approved', note))}
-                    className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    className="ui-btn-primary rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
                   >
                     Approve
                   </button>
@@ -227,7 +292,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                     type="button"
                     disabled={busy}
                     onClick={() => void run('review', () => onReview(document.id, 'Rejected', note))}
-                    className="rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                    className="ui-btn-danger rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
                   >
                     Reject
                   </button>
@@ -236,7 +301,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       type="button"
                       disabled={busy}
                       onClick={() => void run('review', () => onReview(document.id, 'Pending', ''))}
-                      className="rounded-lg border border-slate-700 px-4 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                      className="ui-btn-outline rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-50"
                     >
                       Reopen
                     </button>
@@ -256,7 +321,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                     : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
                 }`}
               >
-                {document.dataLeftNetwork ? <Globe className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                <Icon icon={document.dataLeftNetwork ? Globe : ShieldCheck} className="h-3.5 w-3.5" />
                 {!document.dataLeftNetwork
                   ? document.externalCallState === 'BlockedByPolicy'
                     ? '100% Local — External Blocked by Policy'
@@ -290,7 +355,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
             {document.findings.length > 0 && (
               <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
                 <h2 className="flex items-center gap-2 text-xs font-semibold tracking-wider text-slate-400 uppercase">
-                  <AlertTriangle className="h-4 w-4 text-amber-400" /> Compliance & Audit Findings
+                  <Icon icon={AlertTriangle} className="h-4 w-4 text-amber-400" /> Compliance & Audit Findings
                 </h2>
                 <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-200">
                   {document.findings.map((finding, idx) => (
@@ -309,6 +374,118 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
               </section>
             )}
 
+            {document.status === 'Completed' && onEscalate && (
+              <section
+                aria-labelledby="frontier-heading"
+                className="rounded-xl border border-slate-800 bg-slate-900/60 p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 id="frontier-heading" className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
+                    Frontier Escalation (Preview &amp; Approve)
+                  </h2>
+                  {document.frontierEscalationRecommended && !document.frontierEscalationExecuted && (
+                    <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-300">
+                      Recommended by local audit
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Review the exact payload and digest before sending any data to an external Frontier model.
+                </p>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Frontier escalation mode"
+                    value={frontierPolicy}
+                    onChange={(e) => {
+                      setFrontierPolicy(e.target.value as DataEgressPolicy);
+                      setFrontierPreview(null);
+                    }}
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+                  >
+                    <option value="RedactedFrontier">RedactedFrontier (Allowlisted Fields Only)</option>
+                    <option value="AllowFrontier" disabled={defaultEgressPolicy !== 'AllowFrontier'}>
+                      AllowFrontier (Raw Text)
+                    </option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={loadingPreview || busy}
+                    onClick={() => void handleLoadPreview()}
+                    className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {loadingPreview ? 'Loading preview…' : 'Preview Frontier Payload'}
+                  </button>
+                </div>
+
+                {frontierPreview && (
+                  <div className="mt-3 space-y-3 rounded-lg border border-slate-800 bg-slate-950/80 p-3 text-xs">
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-400">
+                      <span>
+                        Effective policy: <strong className="text-slate-200">{frontierPreview.effectivePolicy}</strong>
+                      </span>
+                      <span>
+                        Policy version: <code className="text-slate-200">{frontierPreview.policyVersion}</code>
+                      </span>
+                      <span>
+                        Digest: <code className="text-slate-200">{frontierPreview.contentDigest.slice(0, 16)}…</code>
+                      </span>
+                    </div>
+
+                    <div>
+                      <p className="font-medium text-slate-300">Allowlisted Structured Package</p>
+                      <pre className="mt-1 overflow-x-auto rounded bg-slate-900 p-2 text-slate-300">
+                        {JSON.stringify(frontierPreview.package, null, 2)}
+                      </pre>
+                    </div>
+
+                    {frontierPreview.rawText !== null && (
+                      <div>
+                        <p className="font-medium text-amber-300">
+                          Raw Document Text (included under AllowFrontier)
+                        </p>
+                        <pre className="mt-1 max-h-40 overflow-auto rounded border border-amber-500/30 bg-slate-900 p-2 whitespace-pre-wrap text-amber-100">
+                          {frontierPreview.rawText}
+                        </pre>
+                      </div>
+                    )}
+
+                    {!frontierPreview.allowed ? (
+                      <p className="text-amber-300">
+                        External dispatch is currently blocked by the active egress policy or Frontier settings.
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void run('frontier', async () => {
+                            await onEscalate(
+                              document.id,
+                              frontierPreview.contentDigest,
+                              frontierPreview.policyVersion,
+                              frontierPreview.effectivePolicy
+                            );
+                            setFrontierPreview(null);
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                      >
+                        <Icon icon={Globe} className="h-3.5 w-3.5" />
+                        {busy ? 'Dispatching…' : 'Approve & Send to Frontier'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {actionError?.where === 'frontier' && (
+                  <p role="alert" className="mt-2 text-xs text-rose-300">
+                    {actionError.text}
+                  </p>
+                )}
+              </section>
+            )}
+
             <section aria-labelledby="original-heading" className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
               <h2 id="original-heading" className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
                 Original PDF
@@ -318,8 +495,10 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
+                      aria-expanded={showPdf}
+                      aria-controls="original-pdf-preview"
                       onClick={() => setShowPdf((v) => !v)}
-                      className="rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                      className="ui-btn-outline rounded-lg px-3 py-1 text-xs font-medium"
                     >
                       {showPdf ? 'Hide here' : 'Show here'}
                     </button>
@@ -327,17 +506,19 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       href={api.documentFileUrl(document.id)}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                      className="ui-btn-outline inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium"
                     >
-                      <ExternalLink className="h-3.5 w-3.5" /> Open in a new tab
+                      <Icon icon={ExternalLink} className="h-3.5 w-3.5" /> Open in a new tab
                     </a>
                   </div>
                   {showPdf && (
-                    <iframe
-                      src={api.documentFileUrl(document.id)}
-                      title={`Original PDF: ${document.fileName}`}
-                      className="mt-3 h-[28rem] w-full rounded-lg border border-slate-700 bg-white"
-                    />
+                    <div id="original-pdf-preview" className="mt-3">
+                      <iframe
+                        src={api.documentFileUrl(document.id)}
+                        title={`Original PDF: ${document.fileName}`}
+                        className="h-[28rem] w-full rounded-lg border border-slate-700 bg-white"
+                      />
+                    </div>
                   )}
                 </>
               ) : (
@@ -356,7 +537,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                   <div key={step.id} className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 font-medium text-white">
-                        <Cpu className="h-4 w-4 text-sky-400" />
+                        <Icon icon={Cpu} className="h-4 w-4 text-sky-400" />
                         <span>
                           #{step.stepOrder} {step.agentName}
                         </span>
@@ -414,7 +595,7 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       value={deleteReason}
                       onChange={(e) => setDeleteReason(e.target.value)}
                       placeholder="e.g. Uploaded wrong file or duplicate test"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+                      className="ui-field mt-1 w-full rounded-lg px-3 py-1.5 text-xs"
                     />
                   </div>
                   <div className="flex gap-2">
@@ -422,14 +603,15 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                       type="button"
                       disabled={busy}
                       onClick={() => void run('delete', () => onDelete(document.id, deleteReason))}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                      className="ui-btn-danger inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
                     >
-                      <Trash2 className="h-3.5 w-3.5" /> Yes, delete it
+                      <Icon icon={Trash2} className="h-3.5 w-3.5" /> Yes, delete it
                     </button>
                     <button
+                      ref={keepItBtnRef}
                       type="button"
                       onClick={() => setConfirmDelete(false)}
-                      className="rounded-lg border border-slate-700 px-4 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                      className="ui-btn-outline rounded-lg px-4 py-1.5 text-xs font-medium"
                     >
                       Keep it
                     </button>
@@ -442,11 +624,12 @@ export function DocumentDetailDialog({ document, onClose, onReview, onDelete }: 
                 </div>
               ) : (
                 <button
+                  ref={deleteTriggerRef}
                   type="button"
                   onClick={() => setConfirmDelete(true)}
                   className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/10"
                 >
-                  <Trash2 className="h-3.5 w-3.5" /> Delete this document
+                  <Icon icon={Trash2} className="h-3.5 w-3.5" /> Delete this document
                 </button>
               )}
             </section>

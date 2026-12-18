@@ -1,11 +1,59 @@
+using System.Threading.Channels;
 using MesLocalLlm.Core;
 using MesLocalLlm.Core.Entities;
 using MesLocalLlm.Core.Enums;
 using MesLocalLlm.Core.Interfaces;
 using MesLocalLlm.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace MesLocalLlm.Infrastructure.Services;
+
+public interface IDocumentJobQueueSignal
+{
+    void Notify();
+    Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Single-slot coalescing wakeup signal backed by a bounded channel so bursts of enqueues
+/// wake idle workers immediately without unbounded memory growth.
+/// </summary>
+public sealed class DocumentJobQueueSignal : IDocumentJobQueueSignal
+{
+    private readonly Channel<bool> _channel = Channel.CreateBounded<bool>(
+        new BoundedChannelOptions(1)
+        {
+            FullMode = BoundedChannelFullMode.DropWrite,
+            SingleReader = false,
+            SingleWriter = false
+        });
+
+    public void Notify() => _channel.Writer.TryWrite(true);
+
+    public async Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (_channel.Reader.TryRead(out _))
+        {
+            return true;
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+
+        try
+        {
+            await _channel.Reader.ReadAsync(timeoutCts.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+}
 
 public interface IDocumentJobQueueService
 {
@@ -32,9 +80,15 @@ public interface IDocumentJobQueueService
 /// Reclaims expired leases on worker restart while guaranteeing single-result idempotency
 /// and refusing to auto-retry jobs that already dispatched an external Frontier call (G4).
 /// </summary>
-public sealed class DocumentJobQueueService(AppDbContext db) : IDocumentJobQueueService
+public sealed class DocumentJobQueueService(
+    AppDbContext db,
+    IPdfTextExtractor? pdfExtractor = null,
+    IOcrService? ocrService = null,
+    ILogger<DocumentJobQueueService>? logger = null,
+    IDocumentJobQueueSignal? signal = null) : IDocumentJobQueueService
 {
     private static readonly SemaphoreSlim ClaimGate = new(1, 1);
+    private static readonly TimeSpan StageLeaseRenewal = TimeSpan.FromMinutes(5);
 
     public async Task<DocumentProcessingJob> EnqueueAsync(
         Guid documentId,
@@ -54,6 +108,7 @@ public sealed class DocumentJobQueueService(AppDbContext db) : IDocumentJobQueue
 
         db.ProcessingJobs.Add(job);
         await db.SaveChangesAsync(cancellationToken);
+        signal?.Notify();
         return job;
     }
 
@@ -63,28 +118,51 @@ public sealed class DocumentJobQueueService(AppDbContext db) : IDocumentJobQueue
         DateTimeOffset? nowUtc = null,
         CancellationToken cancellationToken = default)
     {
-        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var now = (nowUtc ?? DateTimeOffset.UtcNow).ToUniversalTime();
+        var isPostgres = db.Database.IsNpgsql();
 
-        await ClaimGate.WaitAsync(cancellationToken);
+        if (!isPostgres)
+        {
+            await ClaimGate.WaitAsync(cancellationToken);
+        }
+
         try
         {
             await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
 
-            // Load active candidates and filter in memory for portable DateTimeOffset lease checks (PostgreSQL + SQLite).
-            var candidates = await db.ProcessingJobs
-                .Where(j => j.Status == JobStatus.Queued || j.Status == JobStatus.Claimed)
-                .ToListAsync(cancellationToken);
+            var queuedStatus = nameof(JobStatus.Queued);
+            var claimedStatus = nameof(JobStatus.Claimed);
 
-            var next = candidates
-                .Where(j =>
-                    j.AttemptCount < j.MaxAttempts &&
-                    !j.FrontierCallDispatched &&
-                    (j.Status == JobStatus.Queued ||
-                     (j.Status == JobStatus.Claimed && j.LeaseExpiresAtUtc is not null && j.LeaseExpiresAtUtc < now)))
-                .OrderBy(j => j.CreatedAtUtc)
-                .ThenBy(j => j.Id)
-                .FirstOrDefault();
+            var rows = isPostgres
+                ? await db.ProcessingJobs
+                    .FromSqlInterpolated($"""
+                        SELECT *
+                        FROM document_processing_jobs
+                        WHERE "AttemptCount" < "MaxAttempts"
+                          AND "FrontierCallDispatched" = FALSE
+                          AND (
+                              "Status" = {queuedStatus}
+                              OR ("Status" = {claimedStatus} AND "LeaseExpiresAtUtc" IS NOT NULL AND "LeaseExpiresAtUtc" < {now})
+                          )
+                        ORDER BY "CreatedAtUtc", "Id"
+                        LIMIT 1
+                        FOR UPDATE SKIP LOCKED
+                        """)
+                    .ToListAsync(cancellationToken)
+                // Other providers (SQLite in tests): plain LINQ, so the DateTimeOffset value converter
+                // applies to the lease comparison and ordering; the process-wide ClaimGate serializes claims.
+                : await db.ProcessingJobs
+                    .Where(j =>
+                        j.AttemptCount < j.MaxAttempts &&
+                        !j.FrontierCallDispatched &&
+                        (j.Status == JobStatus.Queued ||
+                         (j.Status == JobStatus.Claimed && j.LeaseExpiresAtUtc != null && j.LeaseExpiresAtUtc < now)))
+                    .OrderBy(j => j.CreatedAtUtc)
+                    .ThenBy(j => j.Id)
+                    .Take(1)
+                    .ToListAsync(cancellationToken);
 
+            var next = rows.FirstOrDefault();
             if (next is null)
             {
                 return null;
@@ -102,7 +180,10 @@ public sealed class DocumentJobQueueService(AppDbContext db) : IDocumentJobQueue
         }
         finally
         {
-            ClaimGate.Release();
+            if (!isPostgres)
+            {
+                ClaimGate.Release();
+            }
         }
     }
 
@@ -160,14 +241,98 @@ public sealed class DocumentJobQueueService(AppDbContext db) : IDocumentJobQueue
             doc.AgentSteps.Clear();
         }
 
-        job.Stage = "LocalAnalysis";
+        // Deferred extraction & OCR for asynchronously enqueued PDFs (skips if already extracted on an earlier attempt).
+        if (doc.PageCount == 0 && string.IsNullOrEmpty(doc.ExtractedText))
+        {
+            doc.Status = ProcessingStatus.Processing;
+            AdvanceStage(job, "TextExtraction");
+            await db.SaveChangesAsync(cancellationToken);
+
+            var fileBytes = await db.DocumentFiles
+                .AsNoTracking()
+                .Where(f => f.DocumentId == doc.Id)
+                .Select(f => f.Content)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (fileBytes is null || fileBytes.Length == 0)
+            {
+                return await FailPermanentlyAsync(
+                    doc,
+                    job,
+                    "The uploaded PDF file could not be found for text extraction.",
+                    cancellationToken);
+            }
+
+            var extractor = pdfExtractor ?? new PdfPigTextExtractor();
+            PdfExtractionResult extracted;
+            try
+            {
+                using var ms = new MemoryStream(fileBytes, writable: false);
+                extracted = await Task.Run(() => extractor.Extract(ms), cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Background PDF extraction failed for document {DocumentId}.", doc.Id);
+                return await FailPermanentlyAsync(
+                    doc,
+                    job,
+                    $"The file could not be read as a PDF: {ex.Message}",
+                    cancellationToken);
+            }
+
+            var text = extracted.Text;
+            var pages = extracted.PageTexts ?? [];
+            var blankPages = extracted.ScannedPages();
+            var ocrPages = 0;
+
+            if (blankPages.Count > 0 && ocrService?.IsAvailable == true)
+            {
+                AdvanceStage(job, "Ocr");
+                await db.SaveChangesAsync(cancellationToken);
+
+                try
+                {
+                    var read = await ocrService.RecognizeAsync(fileBytes, blankPages, cancellationToken);
+                    if (read.Count > 0)
+                    {
+                        var merged = pages.ToList();
+                        foreach (var (page, pageText) in read)
+                        {
+                            if (page >= 1 && page <= merged.Count)
+                            {
+                                merged[page - 1] = pageText;
+                            }
+                        }
+
+                        text = PdfExtractionResult.JoinPages(merged);
+                        ocrPages = read.Count;
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger?.LogWarning(ex, "OCR failed for document {DocumentId}; scanned pages are left unread.", doc.Id);
+                }
+            }
+
+            doc.ExtractedText = text;
+            doc.PageCount = extracted.PageCount;
+            doc.OcrPages = ocrPages;
+            doc.UnreadPages = blankPages.Count - ocrPages;
+        }
+
+        AdvanceStage(job, "LocalAnalysis");
         await db.SaveChangesAsync(cancellationToken);
 
+        var requeuedForRetry = false;
         try
         {
             var processed = await workflow.ProcessDocumentAsync(
                 doc,
-                job.RequestFrontierEscalation,
+                requestFrontierEscalation: false,
                 job.OverridePolicy,
                 cancellationToken);
 
@@ -195,8 +360,44 @@ public sealed class DocumentJobQueueService(AppDbContext db) : IDocumentJobQueue
                 job.Status = JobStatus.Queued;
                 job.Stage = "RetryQueued";
                 job.LeaseExpiresAtUtc = null;
+                requeuedForRetry = true;
             }
         }
+
+        await db.SaveChangesAsync(cancellationToken);
+        if (requeuedForRetry)
+        {
+            signal?.Notify();
+        }
+
+        return job;
+    }
+
+    private static void AdvanceStage(DocumentProcessingJob job, string stage)
+    {
+        job.Stage = stage;
+        if (job.LeaseExpiresAtUtc is not null)
+        {
+            job.LeaseExpiresAtUtc = DateTimeOffset.UtcNow.Add(StageLeaseRenewal);
+        }
+    }
+
+    private async Task<DocumentProcessingJob> FailPermanentlyAsync(
+        InsuranceDocument doc,
+        DocumentProcessingJob job,
+        string errorMessage,
+        CancellationToken cancellationToken)
+    {
+        var truncated = GovernanceRules.Truncate(errorMessage, 1000);
+        doc.Status = ProcessingStatus.Failed;
+        doc.Summary = truncated;
+        doc.ProcessedAtUtc = DateTimeOffset.UtcNow;
+
+        job.Status = JobStatus.Failed;
+        job.Stage = "Failed";
+        job.LastError = truncated;
+        job.CompletedAtUtc = DateTimeOffset.UtcNow;
+        job.LeaseExpiresAtUtc = null;
 
         await db.SaveChangesAsync(cancellationToken);
         return job;

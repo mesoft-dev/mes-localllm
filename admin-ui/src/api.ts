@@ -9,6 +9,8 @@ import type {
   DocumentDetail,
   DocumentFilters,
   DocumentListPage,
+  FrontierEscalateResponse,
+  FrontierPreviewResponse,
   ReviewDecision,
   ScenarioSummary,
   SystemSettings
@@ -88,13 +90,11 @@ export const api = {
   uploadDocument: (
     file: File,
     egressPolicy: DataEgressPolicy,
-    requestFrontierEscalation: boolean,
     idempotencyKey?: string
   ) => {
     const form = new FormData();
     form.append('file', file);
     form.append('egressPolicy', egressPolicy);
-    form.append('requestFrontierEscalation', String(requestFrontierEscalation));
     const headers: Record<string, string> = {};
     if (idempotencyKey) {
       headers['Idempotency-Key'] = idempotencyKey;
@@ -105,6 +105,20 @@ export const api = {
       body: form
     });
   },
+  getFrontierPreview: (id: string, egressPolicy?: DataEgressPolicy) => {
+    const query = egressPolicy ? `?egressPolicy=${encodeURIComponent(egressPolicy)}` : '';
+    return request<FrontierPreviewResponse>(`/api/documents/${id}/frontier-preview${query}`);
+  },
+  escalateToFrontier: (
+    id: string,
+    contentDigest: string,
+    policyVersion: string,
+    egressPolicy?: DataEgressPolicy
+  ) =>
+    request<FrontierEscalateResponse>(
+      `/api/documents/${id}/frontier-escalate`,
+      json('POST', { contentDigest, policyVersion, egressPolicy })
+    ),
 
   getScenarios: () => request<ScenarioSummary[]>('/api/scenarios'),
   getCases: (scenarioId?: string) => {

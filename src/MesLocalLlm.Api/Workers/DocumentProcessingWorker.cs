@@ -8,10 +8,12 @@ namespace MesLocalLlm.Api.Workers;
 /// </summary>
 public sealed class DocumentProcessingWorker(
     IServiceScopeFactory scopeFactory,
+    IDocumentJobQueueSignal queueSignal,
     ILogger<DocumentProcessingWorker> logger) : BackgroundService
 {
     private const int MaxConcurrency = 2;
-    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan IdlePollInterval = TimeSpan.FromMilliseconds(1500);
     private readonly string _workerId = $"worker-{Environment.MachineName}-{Guid.NewGuid():N}"[..32];
     private readonly SemaphoreSlim _concurrency = new(MaxConcurrency, MaxConcurrency);
 
@@ -31,7 +33,7 @@ public sealed class DocumentProcessingWorker(
                 if (job is null)
                 {
                     _concurrency.Release();
-                    await Task.Delay(TimeSpan.FromMilliseconds(1500), stoppingToken);
+                    await queueSignal.WaitAsync(IdlePollInterval, stoppingToken);
                     continue;
                 }
 

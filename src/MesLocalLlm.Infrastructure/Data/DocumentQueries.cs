@@ -28,14 +28,34 @@ public static class DocumentQueries
         IQueryable<InsuranceDocument> baseQuery,
         CancellationToken cancellationToken = default)
     {
-        var total = await baseQuery.CountAsync(cancellationToken);
-        var localOnly = await baseQuery.CountAsync(d => !d.DataLeftNetwork, cancellationToken);
-        var frontierEscalated = await baseQuery.CountAsync(d => d.DataLeftNetwork, cancellationToken);
-        var compliant = await baseQuery.CountAsync(d => d.ComplianceStatus == ComplianceStatus.Compliant, cancellationToken);
-        var flagged = await baseQuery.CountAsync(
-            d => d.ComplianceStatus == ComplianceStatus.NeedsReview || d.ComplianceStatus == ComplianceStatus.NonCompliant,
-            cancellationToken);
-        var pendingReview = await baseQuery.WhereAwaitingReview().CountAsync(cancellationToken);
+        var counts = await baseQuery
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Total = g.Count(),
+                LocalOnly = g.Count(d => !d.DataLeftNetwork),
+                FrontierEscalated = g.Count(d => d.DataLeftNetwork),
+                Compliant = g.Count(d => d.ComplianceStatus == ComplianceStatus.Compliant),
+                Flagged = g.Count(d =>
+                    d.ComplianceStatus == ComplianceStatus.NeedsReview ||
+                    d.ComplianceStatus == ComplianceStatus.NonCompliant),
+                PendingReview = g.Count(d =>
+                    d.Status == ProcessingStatus.Completed &&
+                    d.ReviewDecision == ReviewDecision.Pending)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (counts is null || counts.Total == 0)
+        {
+            return new DashboardSummaryDto(0, 0, 0, 0, 0, 0, 100.0, new Dictionary<string, int>());
+        }
+
+        var total = counts.Total;
+        var localOnly = counts.LocalOnly;
+        var frontierEscalated = counts.FrontierEscalated;
+        var compliant = counts.Compliant;
+        var flagged = counts.Flagged;
+        var pendingReview = counts.PendingReview;
 
         var zeroEgressPct = total == 0 ? 100.0 : Math.Round((double)localOnly / total * 100.0, 1);
 

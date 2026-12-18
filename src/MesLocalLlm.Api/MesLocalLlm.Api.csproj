@@ -1,13 +1,22 @@
-<Project Sdk="Microsoft.NET.Sdk.Web">
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <UserSecretsId>889ac11a-50cb-4d23-b911-a0f5ed12ac4b</UserSecretsId>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MesLocalLlm.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\MesLocalLlm.Core\MesLocalLlm.Core.csproj" />
     <ProjectReference Include="..\MesLocalLlm.Infrastructure\MesLocalLlm.Infrastructure.csproj" />
     <ProjectReference Include="..\MesLocalLlm.Agents\MesLocalLlm.Agents.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MesLocalLlm.Tests" />
   </ItemGroup>
 </Project>

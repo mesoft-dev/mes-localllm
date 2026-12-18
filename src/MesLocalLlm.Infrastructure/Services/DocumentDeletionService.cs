@@ -11,7 +11,8 @@ public enum DocumentDeleteOutcome
 {
     Deleted = 0,
     NotFound = 1,
-    InProgress = 2
+    InProgress = 2,
+    LegalHold = 3
 }
 
 public interface IDocumentDeletionService
@@ -46,7 +47,7 @@ public sealed class DocumentDeletionService(AppDbContext db) : IDocumentDeletion
         var doc = await db.Documents
             .AsNoTracking()
             .Where(d => d.Id == documentId)
-            .Select(d => new { d.Id, d.FileName, d.Sha256Hash, d.Status })
+            .Select(d => new { d.Id, d.FileName, d.Sha256Hash, d.Status, d.LegalHold })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (doc is null)
@@ -54,26 +55,42 @@ public sealed class DocumentDeletionService(AppDbContext db) : IDocumentDeletion
             return DocumentDeleteOutcome.NotFound;
         }
 
+        if (doc.LegalHold)
+        {
+            return DocumentDeleteOutcome.LegalHold;
+        }
+
         if (doc.Status is ProcessingStatus.Queued or ProcessingStatus.Processing)
         {
             return DocumentDeleteOutcome.InProgress;
         }
 
-        // Guard status in the DELETE itself so concurrent state changes or duplicate DELETEs
-        // can never emit a success audit event unless exactly one row was deleted.
+        // Guard legal hold and status in the DELETE itself so concurrent hold placement,
+        // state changes, or duplicate DELETEs can never delete a held/processing document
+        // or emit a success audit event unless exactly one row was deleted.
         var affectedRows = await db.Documents
             .Where(d => d.Id == documentId &&
+                        !d.LegalHold &&
                         d.Status != ProcessingStatus.Queued &&
                         d.Status != ProcessingStatus.Processing)
             .ExecuteDeleteAsync(cancellationToken);
 
         if (affectedRows != 1)
         {
-            var stillProcessing = await db.Documents
+            var remaining = await db.Documents
                 .AsNoTracking()
-                .AnyAsync(d => d.Id == documentId, cancellationToken);
+                .Where(d => d.Id == documentId)
+                .Select(d => new { d.LegalHold, d.Status })
+                .FirstOrDefaultAsync(cancellationToken);
 
-            return stillProcessing ? DocumentDeleteOutcome.InProgress : DocumentDeleteOutcome.NotFound;
+            if (remaining is null)
+            {
+                return DocumentDeleteOutcome.NotFound;
+            }
+
+            return remaining.LegalHold
+                ? DocumentDeleteOutcome.LegalHold
+                : DocumentDeleteOutcome.InProgress;
         }
 
         var deletedAtUtc = DateTimeOffset.UtcNow;

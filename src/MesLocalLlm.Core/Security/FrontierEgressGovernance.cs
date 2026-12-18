@@ -28,7 +28,8 @@ public sealed record FrontierEgressPreview(
     string SerializedPayloadJson,
     string ContentDigest,
     string PolicyVersion,
-    DataEgressPolicy EffectivePolicy);
+    DataEgressPolicy EffectivePolicy,
+    string? RawText = null);
 
 public sealed record FrontierApprovalToken(
     string ContentDigest,
@@ -39,7 +40,7 @@ public sealed record FrontierApprovalToken(
 public sealed record FrontierApprovalCheck(bool Allowed, string? DenialReason);
 
 /// <summary>
-/// Builds allowlisted structured egress packages and enforces digest + policy-version bound user approval (G2).
+/// Builds allowlisted structured or explicit raw-text egress previews and enforces digest + policy-version bound user approval (G2).
 /// </summary>
 public static class FrontierEgressGovernance
 {
@@ -52,15 +53,20 @@ public static class FrontierEgressGovernance
     public static string ComputePolicyVersion(SystemSettings settings) =>
         $"{settings.DefaultEgressPolicy}:{settings.FrontierModel}:{settings.UpdatedAtUtc.ToUnixTimeSeconds()}";
 
-    public static FrontierEgressPreview BuildRedactedPreview(
+    /// <summary>
+    /// Builds an egress preview for the effective policy (LocalOnly, RedactedFrontier, or AllowFrontier).
+    /// Under RedactedFrontier, only strictly allowlisted structured fields are included and hashed.
+    /// Under AllowFrontier, the raw extracted text is also included in the preview and bound into ContentDigest.
+    /// </summary>
+    public static FrontierEgressPreview BuildPreview(
         InsuranceDocument document,
         SystemSettings settings,
         DataEgressPolicy? requestedOverride = null)
     {
         var effectivePolicy = GovernanceRules.EffectivePolicy(settings.DefaultEgressPolicy, requestedOverride);
 
-        // Strictly allowlisted structured fields only:
-        // NO ExtractedText, NO Summary, NO ReviewNote, NO Findings free-text, NO person names or raw PDF!
+        // Strictly allowlisted structured fields:
+        // Under RedactedFrontier, NO ExtractedText, NO Summary, NO ReviewNote, NO Findings free-text, NO person names or raw PDF.
         var package = new AllowlistedFrontierPackage(
             DocumentId: document.Id,
             ScenarioId: document.ScenarioId ?? "insurance.claim.v1",
@@ -74,11 +80,37 @@ public static class FrontierEgressGovernance
             UnreadPages: document.UnreadPages,
             PiiDetectedLocally: document.PiiDetected);
 
-        var json = JsonSerializer.Serialize(package, CanonicalJson);
-        var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
         var policyVersion = ComputePolicyVersion(settings);
 
-        return new FrontierEgressPreview(package, json, digest, policyVersion, effectivePolicy);
+        if (effectivePolicy == DataEgressPolicy.AllowFrontier)
+        {
+            var rawText = document.ExtractedText ?? string.Empty;
+            var allowPayload = new
+            {
+                effectivePolicy = effectivePolicy.ToString(),
+                package,
+                rawText
+            };
+            var allowJson = JsonSerializer.Serialize(allowPayload, CanonicalJson);
+            var allowDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(allowJson)));
+            return new FrontierEgressPreview(package, allowJson, allowDigest, policyVersion, effectivePolicy, rawText);
+        }
+
+        var json = JsonSerializer.Serialize(package, CanonicalJson);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
+
+        return new FrontierEgressPreview(package, json, digest, policyVersion, effectivePolicy, RawText: null);
+    }
+
+    public static FrontierEgressPreview BuildRedactedPreview(
+        InsuranceDocument document,
+        SystemSettings settings,
+        DataEgressPolicy? requestedOverride = null)
+    {
+        var redactedOverride = requestedOverride is { } value && value < DataEgressPolicy.RedactedFrontier
+            ? value
+            : DataEgressPolicy.RedactedFrontier;
+        return BuildPreview(document, settings, redactedOverride);
     }
 
     public static FrontierApprovalCheck VerifyBeforeDispatch(

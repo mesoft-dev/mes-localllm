@@ -34,6 +34,8 @@ public sealed class DuplicateAndIdempotencyTests
                 UnreadPages: 0,
                 PdfBytes: pdfBytes,
                 IdempotencyKey: null,
+                TeamId: "team-a",
+                UploadedBy: "alice",
                 UploadedAtUtc: sameTimestamp));
         });
 
@@ -52,6 +54,8 @@ public sealed class DuplicateAndIdempotencyTests
                 UnreadPages: 0,
                 PdfBytes: pdfBytes,
                 IdempotencyKey: null,
+                TeamId: "team-a",
+                UploadedBy: "alice",
                 UploadedAtUtc: sameTimestamp));
         });
 
@@ -111,7 +115,9 @@ public sealed class DuplicateAndIdempotencyTests
                 OcrPages: 0,
                 UnreadPages: 0,
                 PdfBytes: pdfBytes,
-                IdempotencyKey: opKey));
+                IdempotencyKey: opKey,
+                TeamId: "team-a",
+                UploadedBy: "alice"));
         }
 
         var results = await Task.WhenAll(SubmitAsync(), SubmitAsync());
@@ -125,5 +131,206 @@ public sealed class DuplicateAndIdempotencyTests
         var single = Assert.Single(stored);
         Assert.Null(single.DuplicateOfId);
         Assert.Equal(opKey, single.IdempotencyKey);
+        Assert.Equal("team-a", single.TeamId);
+        Assert.Equal("alice", single.UploadedBy);
+    }
+
+    [Fact]
+    public async Task SameIdempotencyKeyAcrossDifferentTeams_CreatesIsolatedDocumentsWithoutReplay()
+    {
+        using var fixture = new TestDatabase();
+        var lockPool = new UploadLockPool();
+        const string opKey = "batch-001";
+        byte[] pdfA = [0x25, 0x50, 0x44, 0x46, 0x2D, 0x31];
+        byte[] pdfB = [0x25, 0x50, 0x44, 0x46, 0x2D, 0x32];
+
+        await using var dbA = fixture.CreateContext();
+        var serviceA = new DocumentUploadRegistrationService(dbA, lockPool);
+        var resA = await serviceA.RegisterAsync(new DocumentUploadRegistrationRequest(
+            FileName: "team-a-secret-claim.pdf",
+            ContentType: "application/pdf",
+            FileSizeBytes: pdfA.Length,
+            Sha256Hash: "1111111111111111111111111111111111111111111111111111111111111111",
+            ExtractedText: "Team A secret claim",
+            PageCount: 1,
+            OcrPages: 0,
+            UnreadPages: 0,
+            PdfBytes: pdfA,
+            IdempotencyKey: opKey,
+            TeamId: "team-a",
+            UploadedBy: "alice"));
+
+        await using var dbB = fixture.CreateContext();
+        var serviceB = new DocumentUploadRegistrationService(dbB, lockPool);
+        var resB = await serviceB.RegisterAsync(new DocumentUploadRegistrationRequest(
+            FileName: "team-b-dummy.pdf",
+            ContentType: "application/pdf",
+            FileSizeBytes: pdfB.Length,
+            Sha256Hash: "2222222222222222222222222222222222222222222222222222222222222222",
+            ExtractedText: "Team B document",
+            PageCount: 1,
+            OcrPages: 0,
+            UnreadPages: 0,
+            PdfBytes: pdfB,
+            IdempotencyKey: opKey,
+            TeamId: "team-b",
+            UploadedBy: "bob"));
+
+        Assert.False(resA.IsIdempotentReplay);
+        Assert.False(resB.IsIdempotentReplay);
+        Assert.NotEqual(resA.Document.Id, resB.Document.Id);
+        Assert.Equal("team-a", resA.Document.TeamId);
+        Assert.Equal("alice", resA.Document.UploadedBy);
+        Assert.Equal("team-b", resB.Document.TeamId);
+        Assert.Equal("bob", resB.Document.UploadedBy);
+
+        // Replaying the same key within team-b returns team-b's document only.
+        await using var dbBReplay = fixture.CreateContext();
+        var serviceBReplay = new DocumentUploadRegistrationService(dbBReplay, lockPool);
+        var resBReplay = await serviceBReplay.RegisterAsync(new DocumentUploadRegistrationRequest(
+            FileName: "team-b-retry.pdf",
+            ContentType: "application/pdf",
+            FileSizeBytes: pdfB.Length,
+            Sha256Hash: "2222222222222222222222222222222222222222222222222222222222222222",
+            ExtractedText: "Team B document",
+            PageCount: 1,
+            OcrPages: 0,
+            UnreadPages: 0,
+            PdfBytes: pdfB,
+            IdempotencyKey: opKey,
+            TeamId: "team-b",
+            UploadedBy: "bob"));
+
+        Assert.True(resBReplay.IsIdempotentReplay);
+        Assert.Equal(resB.Document.Id, resBReplay.Document.Id);
+        Assert.Equal("team-b", resBReplay.Document.TeamId);
+    }
+
+    [Fact]
+    public async Task IdenticalSha256AcrossDifferentTeams_DoesNotLeakDuplicateLineageAcrossTeams()
+    {
+        using var fixture = new TestDatabase();
+        var lockPool = new UploadLockPool();
+        const string sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        byte[] pdfBytes = [0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x37];
+
+        await using var dbA = fixture.CreateContext();
+        var serviceA = new DocumentUploadRegistrationService(dbA, lockPool);
+        var resA = await serviceA.RegisterAsync(new DocumentUploadRegistrationRequest(
+            FileName: "team-a-secret-policy.pdf",
+            ContentType: "application/pdf",
+            FileSizeBytes: pdfBytes.Length,
+            Sha256Hash: sha,
+            ExtractedText: "Standard Policy Text",
+            PageCount: 1,
+            OcrPages: 0,
+            UnreadPages: 0,
+            PdfBytes: pdfBytes,
+            IdempotencyKey: null,
+            TeamId: "team-a",
+            UploadedBy: "alice"));
+
+        await using var dbB1 = fixture.CreateContext();
+        var serviceB1 = new DocumentUploadRegistrationService(dbB1, lockPool);
+        var resB1 = await serviceB1.RegisterAsync(new DocumentUploadRegistrationRequest(
+            FileName: "team-b-policy.pdf",
+            ContentType: "application/pdf",
+            FileSizeBytes: pdfBytes.Length,
+            Sha256Hash: sha,
+            ExtractedText: "Standard Policy Text",
+            PageCount: 1,
+            OcrPages: 0,
+            UnreadPages: 0,
+            PdfBytes: pdfBytes,
+            IdempotencyKey: null,
+            TeamId: "team-b",
+            UploadedBy: "bob"));
+
+        Assert.Null(resA.Document.DuplicateOfId);
+        Assert.Null(resB1.Document.DuplicateOfId);
+        Assert.Null(resB1.Document.DuplicateOfFileName);
+        Assert.Null(resB1.Document.DuplicateOfUploadedAtUtc);
+
+        // A second upload of the same PDF within team-b links only to team-b's original.
+        await using var dbB2 = fixture.CreateContext();
+        var serviceB2 = new DocumentUploadRegistrationService(dbB2, lockPool);
+        var resB2 = await serviceB2.RegisterAsync(new DocumentUploadRegistrationRequest(
+            FileName: "team-b-policy-copy.pdf",
+            ContentType: "application/pdf",
+            FileSizeBytes: pdfBytes.Length,
+            Sha256Hash: sha,
+            ExtractedText: "Standard Policy Text",
+            PageCount: 1,
+            OcrPages: 0,
+            UnreadPages: 0,
+            PdfBytes: pdfBytes,
+            IdempotencyKey: null,
+            TeamId: "team-b",
+            UploadedBy: "bob"));
+
+        Assert.Equal(resB1.Document.Id, resB2.Document.DuplicateOfId);
+        Assert.Equal("team-b-policy.pdf", resB2.Document.DuplicateOfFileName);
+        Assert.Equal(resB1.Document.UploadedAtUtc, resB2.Document.DuplicateOfUploadedAtUtc);
+    }
+
+    [Fact]
+    public async Task ParallelUploadsOfIdenticalPdfAcrossTwoTeams_ProduceIndependentOriginalsPerTeam()
+    {
+        using var fixture = new TestDatabase();
+        var lockPool = new UploadLockPool();
+        var sameTimestamp = new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero);
+        const string sha = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        byte[] pdfBytes = [0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x35];
+
+        var teamATask = Task.Run(async () =>
+        {
+            await using var db = fixture.CreateContext();
+            var service = new DocumentUploadRegistrationService(db, lockPool);
+            return await service.RegisterAsync(new DocumentUploadRegistrationRequest(
+                FileName: "team-a-original.pdf",
+                ContentType: "application/pdf",
+                FileSizeBytes: pdfBytes.Length,
+                Sha256Hash: sha,
+                ExtractedText: "Shared policy template",
+                PageCount: 1,
+                OcrPages: 0,
+                UnreadPages: 0,
+                PdfBytes: pdfBytes,
+                IdempotencyKey: "shared-batch-key",
+                TeamId: "team-a",
+                UploadedBy: "alice",
+                UploadedAtUtc: sameTimestamp));
+        });
+
+        var teamBTask = Task.Run(async () =>
+        {
+            await using var db = fixture.CreateContext();
+            var service = new DocumentUploadRegistrationService(db, lockPool);
+            return await service.RegisterAsync(new DocumentUploadRegistrationRequest(
+                FileName: "team-b-original.pdf",
+                ContentType: "application/pdf",
+                FileSizeBytes: pdfBytes.Length,
+                Sha256Hash: sha,
+                ExtractedText: "Shared policy template",
+                PageCount: 1,
+                OcrPages: 0,
+                UnreadPages: 0,
+                PdfBytes: pdfBytes,
+                IdempotencyKey: "shared-batch-key",
+                TeamId: "team-b",
+                UploadedBy: "bob",
+                UploadedAtUtc: sameTimestamp));
+        });
+
+        var results = await Task.WhenAll(teamATask, teamBTask);
+
+        Assert.All(results, r =>
+        {
+            Assert.False(r.IsIdempotentReplay);
+            Assert.Null(r.Document.DuplicateOfId);
+            Assert.Null(r.Document.DuplicateOfFileName);
+            Assert.Null(r.Document.DuplicateOfUploadedAtUtc);
+        });
+        Assert.NotEqual(results[0].Document.Id, results[1].Document.Id);
     }
 }

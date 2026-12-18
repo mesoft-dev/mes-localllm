@@ -20,6 +20,8 @@ public sealed record DocumentUploadRegistrationRequest(
     int UnreadPages,
     byte[] PdfBytes,
     string? IdempotencyKey,
+    string TeamId,
+    string? UploadedBy = null,
     DateTimeOffset? UploadedAtUtc = null);
 
 public sealed record DocumentUploadRegistrationResult(
@@ -34,8 +36,8 @@ public interface IDocumentUploadRegistrationService
 }
 
 /// <summary>
-/// Serializes uploads per content hash (and idempotency key) so parallel identical uploads
-/// deterministically produce one canonical original and persistent DuplicateOfId links on copies.
+/// Serializes uploads per team and content hash (and idempotency key) so parallel identical uploads
+/// deterministically produce one canonical original per team and persistent DuplicateOfId links on copies.
 /// </summary>
 public sealed class DocumentUploadRegistrationService(
     AppDbContext db,
@@ -45,15 +47,21 @@ public sealed class DocumentUploadRegistrationService(
         DocumentUploadRegistrationRequest request,
         CancellationToken cancellationToken = default)
     {
+        var teamId = string.IsNullOrWhiteSpace(request.TeamId)
+            ? "default"
+            : GovernanceRules.Truncate(request.TeamId.Trim(), 64)!;
+        var uploadedBy = string.IsNullOrWhiteSpace(request.UploadedBy)
+            ? null
+            : GovernanceRules.Truncate(request.UploadedBy.Trim(), 64);
         var normalizedKey = string.IsNullOrWhiteSpace(request.IdempotencyKey)
             ? null
             : GovernanceRules.Truncate(request.IdempotencyKey.Trim(), 128);
 
         // Always lock in canonical order so concurrent requests with mixed keys cannot deadlock.
-        var lockKeys = new SortedSet<string>(StringComparer.Ordinal) { $"sha256:{request.Sha256Hash}" };
+        var lockKeys = new SortedSet<string>(StringComparer.Ordinal) { $"team:{teamId}:sha256:{request.Sha256Hash}" };
         if (normalizedKey is not null)
         {
-            lockKeys.Add($"idem:{normalizedKey}");
+            lockKeys.Add($"team:{teamId}:idem:{normalizedKey}");
         }
 
         var acquired = new List<SemaphoreSlim>(lockKeys.Count);
@@ -84,7 +92,7 @@ public sealed class DocumentUploadRegistrationService(
             {
                 var existing = await db.Documents
                     .AsNoTracking()
-                    .FirstOrDefaultAsync(d => d.IdempotencyKey == normalizedKey, cancellationToken);
+                    .FirstOrDefaultAsync(d => d.TeamId == teamId && d.IdempotencyKey == normalizedKey, cancellationToken);
                 if (existing is not null)
                 {
                     await transaction.CommitAsync(cancellationToken);
@@ -92,11 +100,11 @@ public sealed class DocumentUploadRegistrationService(
                 }
             }
 
-            // Single canonical rule: find the first non-failed original with the same SHA-256 hash.
-            // One indexed lookup by Sha256Hash, deterministically ordered by UploadedAtUtc then Id.
+            // Single canonical rule: find the first non-failed original with the same SHA-256 hash in the same team.
+            // One indexed lookup by Sha256Hash filtered by TeamId, deterministically ordered by UploadedAtUtc then Id.
             var sameHashDocs = await db.Documents
                 .AsNoTracking()
-                .Where(d => d.Sha256Hash == request.Sha256Hash && d.Status != ProcessingStatus.Failed)
+                .Where(d => d.TeamId == teamId && d.Sha256Hash == request.Sha256Hash && d.Status != ProcessingStatus.Failed)
                 .Select(d => new
                 {
                     d.Id,
@@ -147,6 +155,8 @@ public sealed class DocumentUploadRegistrationService(
                 OcrPages = request.OcrPages,
                 UnreadPages = request.UnreadPages,
                 Status = ProcessingStatus.Queued,
+                TeamId = teamId,
+                UploadedBy = uploadedBy,
                 UploadedAtUtc = request.UploadedAtUtc ?? DateTimeOffset.UtcNow,
                 IdempotencyKey = normalizedKey,
                 DuplicateOfId = duplicateOfId,

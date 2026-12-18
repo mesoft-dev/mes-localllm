@@ -40,7 +40,6 @@ public static class SchemaUpgrade
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "DuplicateOfUploadedAtUtc" timestamp with time zone NULL""",
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "IdempotencyKey" varchar(128) NULL""",
         """CREATE INDEX IF NOT EXISTS ix_insurance_documents_sha256_hash ON insurance_documents ("Sha256Hash")""",
-        """CREATE UNIQUE INDEX IF NOT EXISTS ux_insurance_documents_idempotency_key ON insurance_documents ("IdempotencyKey") WHERE "IdempotencyKey" IS NOT NULL""",
         // Ü1: Legacy compatibility scenario mapping + sector-agnostic review cases, evidences, rules, revisions.
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ScenarioId" varchar(100) NULL DEFAULT 'insurance.claim.v1'""",
         """
@@ -141,6 +140,9 @@ public static class SchemaUpgrade
         """ALTER TABLE app_users ADD COLUMN IF NOT EXISTS "TeamId" varchar(64) NOT NULL DEFAULT 'default'""",
         """ALTER TABLE app_users ADD COLUMN IF NOT EXISTS "IsActive" boolean NOT NULL DEFAULT TRUE""",
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "TeamId" varchar(64) NOT NULL DEFAULT 'default'""",
+        """DROP INDEX IF EXISTS ux_insurance_documents_idempotency_key""",
+        "DROP INDEX IF EXISTS \"IX_insurance_documents_IdempotencyKey\"",
+        """CREATE UNIQUE INDEX IF NOT EXISTS ux_insurance_documents_team_idempotency_key ON insurance_documents ("TeamId", "IdempotencyKey") WHERE "IdempotencyKey" IS NOT NULL""",
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "UploadedBy" varchar(64) NULL""",
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "FirstApprovedBy" varchar(64) NULL""",
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "FirstApprovedAtUtc" timestamp with time zone NULL""",
@@ -200,11 +202,20 @@ public static class SchemaUpgrade
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallState" varchar(30) NOT NULL DEFAULT 'None'""",
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallRequestId" varchar(64) NULL""",
         """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallModel" varchar(120) NULL""",
-        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallRule" varchar(120) NULL"""
+        """ALTER TABLE insurance_documents ADD COLUMN IF NOT EXISTS "ExternalCallRule" varchar(120) NULL""",
+        // Dashboard aggregation & awaiting-review composite indexes.
+        """CREATE INDEX IF NOT EXISTS ix_insurance_documents_team_category ON insurance_documents ("TeamId", "Category")""",
+        """CREATE INDEX IF NOT EXISTS ix_insurance_documents_team_dashboard ON insurance_documents ("TeamId", "DataLeftNetwork", "ComplianceStatus", "Status", "ReviewDecision")""",
+        """CREATE INDEX IF NOT EXISTS ix_insurance_documents_status_review ON insurance_documents ("Status", "ReviewDecision")"""
     ];
 
     public static async Task ApplyAsync(AppDbContext db, CancellationToken cancellationToken = default)
     {
+        if (!db.Database.IsNpgsql())
+        {
+            return;
+        }
+
         foreach (var statement in Statements)
         {
             await db.Database.ExecuteSqlRawAsync(statement, cancellationToken);

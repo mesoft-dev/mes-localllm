@@ -1,5 +1,6 @@
 using MesLocalLlm.Core.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace MesLocalLlm.Infrastructure.Data;
 
@@ -61,9 +62,15 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => x.ComplianceStatus);
             entity.HasIndex(x => x.PolicyNumber);
             entity.HasIndex(x => x.Sha256Hash);
-            entity.HasIndex(x => x.IdempotencyKey)
+            entity.HasIndex(x => new { x.TeamId, x.IdempotencyKey })
                 .IsUnique()
                 .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(x => new { x.TeamId, x.Category })
+                .HasDatabaseName("ix_insurance_documents_team_category");
+            entity.HasIndex(x => new { x.TeamId, x.DataLeftNetwork, x.ComplianceStatus, x.Status, x.ReviewDecision })
+                .HasDatabaseName("ix_insurance_documents_team_dashboard");
+            entity.HasIndex(x => new { x.Status, x.ReviewDecision })
+                .HasDatabaseName("ix_insurance_documents_status_review");
         });
 
         modelBuilder.Entity<DocumentFile>(entity =>
@@ -278,5 +285,32 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             entity.HasIndex(x => new { x.Status, x.LeaseExpiresAtUtc });
             entity.HasIndex(x => x.DocumentId);
         });
+
+        // SQLite (tests only) cannot ORDER BY or compare DateTimeOffset. Store UTC ticks: full precision,
+        // and every stored value is UTC. (DateTimeOffsetToBinaryConverter loses sub-millisecond precision.)
+        if (string.Equals(Database.ProviderName, "Microsoft.EntityFrameworkCore.Sqlite", StringComparison.Ordinal))
+        {
+            var utcDateTimeOffsetConverter = new ValueConverter<DateTimeOffset, long>(
+                v => v.UtcTicks,
+                v => new DateTimeOffset(v, TimeSpan.Zero));
+            var nullableUtcDateTimeOffsetConverter = new ValueConverter<DateTimeOffset?, long?>(
+                v => v.HasValue ? v.Value.UtcTicks : null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
+
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var property in entityType.GetProperties())
+                {
+                    if (property.ClrType == typeof(DateTimeOffset))
+                    {
+                        property.SetValueConverter(utcDateTimeOffsetConverter);
+                    }
+                    else if (property.ClrType == typeof(DateTimeOffset?))
+                    {
+                        property.SetValueConverter(nullableUtcDateTimeOffsetConverter);
+                    }
+                }
+            }
+        }
     }
 }

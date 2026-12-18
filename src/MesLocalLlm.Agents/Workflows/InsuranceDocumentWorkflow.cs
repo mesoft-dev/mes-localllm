@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using MesLocalLlm.Agents.Clients;
 using MesLocalLlm.Agents.Models;
@@ -11,6 +12,7 @@ using MesLocalLlm.Infrastructure.Data;
 using Microsoft.Agents.AI;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace MesLocalLlm.Agents.Workflows;
 
@@ -24,8 +26,11 @@ public sealed class InsuranceDocumentWorkflow(
     ISettingsService settingsService,
     IPiiRedactor piiRedactor,
     ILlmChatClientFactory clientFactory,
-    ILogger<InsuranceDocumentWorkflow> logger) : IInsuranceAgentWorkflow
+    ILogger<InsuranceDocumentWorkflow> logger,
+    IOptions<LlmConcurrencyOptions>? concurrencyOptions = null) : IInsuranceAgentWorkflow
 {
+    private readonly int _maxConcurrentCalls =
+        (concurrencyOptions?.Value ?? new LlmConcurrencyOptions()).EffectiveMaxConcurrentCalls;
     private const string ClassifierInstructions = """
         You are the Document Classification Agent for MesGuard Sigorta A.S. (Turkish insurance).
         Analyze the extracted PDF text and return ONLY valid JSON matching this schema:
@@ -183,8 +188,8 @@ public sealed class InsuranceDocumentWorkflow(
                 name: "LocalClassifierAgent");
 
             var classificationPrompt = $"File: {document.FileName}\n\nDocument Text:\n<{tag}>\n{modelText}\n</{tag}>";
-            var (classStep, classRaw) = await ExecuteAgentStepAsync(
-                document,
+            var classResult = await ExecuteAgentStepAsync(
+                document.Id,
                 stepOrder: 1,
                 agent: classifierAgent,
                 prompt: classificationPrompt,
@@ -192,6 +197,14 @@ public sealed class InsuranceDocumentWorkflow(
                 modelName: settings.LocalLlmModel,
                 dataLeftNetwork: false,
                 cancellationToken);
+            document.AgentSteps.Add(classResult.Step);
+            if (classResult.Exception is not null)
+            {
+                ExceptionDispatchInfo.Throw(classResult.Exception);
+            }
+
+            var classStep = classResult.Step;
+            var classRaw = classResult.RawOutput;
 
             var classValidation = AgentOutputValidators.ValidateClassification(classRaw);
             classStep.OutputValid = classValidation.IsValid;
@@ -223,12 +236,8 @@ public sealed class InsuranceDocumentWorkflow(
             document.TotalAmountTry = facts.AmountTry ?? document.TotalAmountTry;
 
             // Agent 2: Local Compliance & Audit Agent (100% Local, Zero Data Egress)
-            // For multi-chunk documents (> 8,000 chars), evaluate every page group and merge findings by source pages (T2).
-            var auditorAgent = new ChatClientAgent(
-                localChatClient,
-                instructions: ComplianceAuditorInstructions,
-                name: "LocalComplianceAuditorAgent");
-
+            // For multi-chunk documents (> 8,000 chars), evaluate every page group under bounded concurrency
+            // and merge findings, step logs, and verdicts deterministically in chunk index order (T2).
             var isMultiChunk = chunks.Count > 1;
             var mergedFindings = new List<string>();
             var anyAuditValid = false;
@@ -238,34 +247,91 @@ public sealed class InsuranceDocumentWorkflow(
             var strictestRisk = RiskLevel.Low;
             var frontierRecommended = false;
             string? firstAuditSummary = null;
-            var stepCounter = 1;
 
-            foreach (var chunk in chunks)
+            var pageRangeLabels = new string[chunks.Count];
+            var chunkResults = new AgentStepExecutionResult?[chunks.Count];
+
+            using (var semaphore = new SemaphoreSlim(_maxConcurrentCalls, _maxConcurrentCalls))
             {
-                stepCounter++;
-                var pageRangeLabel = chunk.StartPage == chunk.EndPage
-                    ? $"Page {chunk.StartPage}"
-                    : $"Pages {chunk.StartPage}-{chunk.EndPage}";
+                var chunkTasks = new Task[chunks.Count];
 
-                var auditPrompt = $"""
-                    Prior Classification JSON:
-                    {classRaw}
+                for (var i = 0; i < chunks.Count; i++)
+                {
+                    var chunkIndex = i;
+                    var chunk = chunks[chunkIndex];
+                    var pageRangeLabel = chunk.StartPage == chunk.EndPage
+                        ? $"Page {chunk.StartPage}"
+                        : $"Pages {chunk.StartPage}-{chunk.EndPage}";
+                    pageRangeLabels[chunkIndex] = pageRangeLabel;
 
-                    {(isMultiChunk ? $"Section: {pageRangeLabel} (Chunk {chunk.ChunkIndex} of {chunks.Count})\n" : string.Empty)}Document Text:
-                    <{tag}>
-                    {chunk.Text}
-                    </{tag}>
-                    """;
+                    var auditPrompt = $"""
+                        Prior Classification JSON:
+                        {classRaw}
 
-                var (auditStep, chunkRaw) = await ExecuteAgentStepAsync(
-                    document,
-                    stepOrder: stepCounter,
-                    agent: auditorAgent,
-                    prompt: auditPrompt,
-                    target: ModelExecutionTarget.LocalLlm,
-                    modelName: settings.LocalLlmModel,
-                    dataLeftNetwork: false,
-                    cancellationToken);
+                        {(isMultiChunk ? $"Section: {pageRangeLabel} (Chunk {chunk.ChunkIndex} of {chunks.Count})\n" : string.Empty)}Document Text:
+                        <{tag}>
+                        {chunk.Text}
+                        </{tag}>
+                        """;
+
+                    chunkTasks[chunkIndex] = RunChunkAuditAsync(chunkIndex, auditPrompt);
+                }
+
+                try
+                {
+                    await Task.WhenAll(chunkTasks);
+                }
+                finally
+                {
+                    // Append all recorded AgentStepLogs sequentially on the workflow thread in exact StepOrder.
+                    for (var i = 0; i < chunkResults.Length; i++)
+                    {
+                        if (chunkResults[i] is { } completed)
+                        {
+                            document.AgentSteps.Add(completed.Step);
+                        }
+                    }
+                }
+
+                async Task RunChunkAuditAsync(int chunkIndex, string auditPrompt)
+                {
+                    await semaphore.WaitAsync(cancellationToken);
+                    try
+                    {
+                        var auditorAgent = new ChatClientAgent(
+                            localChatClient,
+                            instructions: ComplianceAuditorInstructions,
+                            name: "LocalComplianceAuditorAgent");
+
+                        chunkResults[chunkIndex] = await ExecuteAgentStepAsync(
+                            document.Id,
+                            stepOrder: 2 + chunkIndex,
+                            agent: auditorAgent,
+                            prompt: auditPrompt,
+                            target: ModelExecutionTarget.LocalLlm,
+                            modelName: settings.LocalLlmModel,
+                            dataLeftNetwork: false,
+                            cancellationToken);
+                    }
+                    finally
+                    {
+                        semaphore.Release();
+                    }
+                }
+            }
+
+            var firstChunkFailure = chunkResults.FirstOrDefault(r => r?.Exception is not null);
+            if (firstChunkFailure is not null)
+            {
+                ExceptionDispatchInfo.Throw(firstChunkFailure.Exception!);
+            }
+
+            for (var i = 0; i < chunks.Count; i++)
+            {
+                var result = chunkResults[i]!;
+                var pageRangeLabel = pageRangeLabels[i];
+                var auditStep = result.Step;
+                var chunkRaw = result.RawOutput;
 
                 auditRaw = chunkRaw;
                 var auditValidation = AgentOutputValidators.ValidateComplianceAudit(chunkRaw);
@@ -343,26 +409,14 @@ public sealed class InsuranceDocumentWorkflow(
                 }
             }
 
-            // Agent 3 (Optional): Frontier Escalation Agent (Strictly Governed by DataEgressPolicy)
-            // A recommendation alone never sends data; the uploader has to ask for it.
+            // G2: Initial document ingestion runs local agents only (zero data egress).
+            // Frontier escalation must go through ExecuteApprovedFrontierEscalationAsync after explicit preview and user approval.
             if (requestFrontierEscalation)
             {
-                // The verdict as it will be stored, so that the cloud is not told a flagged document is fine.
-                var verdict = "complianceStatus=unknown, riskLevel=unknown";
-                if (anyAuditValid)
-                {
-                    var (finalStatus, finalRisk) = FinalVerdict(document, flags, suspicious, facts.AmountExceedsLimit);
-                    verdict = $"complianceStatus={finalStatus}, riskLevel={finalRisk}";
-                }
-
-                await TryExecuteFrontierEscalationAsync(
-                    document,
-                    settings,
-                    appliedPolicy,
-                    verdict,
-                    auditRaw,
-                    stepOrder: stepCounter + 1,
-                    cancellationToken);
+                AddAuditLog(document.Id, "FrontierEscalationRequiresApproval", "Info",
+                    "Upload-time Frontier escalation was not dispatched. Review the preview and submit explicit user approval before external dispatch.",
+                    dataLeftNetwork: false,
+                    new { policy = appliedPolicy.ToString(), reason = "ExplicitPreviewAndApprovalRequired" });
             }
 
             // Applied last so that no model answer can override them.
@@ -408,46 +462,69 @@ public sealed class InsuranceDocumentWorkflow(
         return document;
     }
 
-    private async Task TryExecuteFrontierEscalationAsync(
+    public async Task<FrontierEscalationResult> ExecuteApprovedFrontierEscalationAsync(
         InsuranceDocument document,
-        SystemSettings settings,
-        DataEgressPolicy appliedPolicy,
-        string localVerdict,
-        string localAuditRaw,
-        int stepOrder,
-        CancellationToken cancellationToken)
+        FrontierApprovalToken approval,
+        DataEgressPolicy? overridePolicy = null,
+        CancellationToken cancellationToken = default)
     {
-        if (appliedPolicy == DataEgressPolicy.LocalOnly)
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(approval);
+
+        var settings = await settingsService.GetSettingsAsync(cancellationToken);
+        var preview = FrontierEgressGovernance.BuildPreview(document, settings, overridePolicy);
+        var appliedPolicy = preview.EffectivePolicy;
+
+        // G2 chokepoint: verify digest, policy version, user actor, and enabled status IMMEDIATELY before creating the Frontier client.
+        var check = FrontierEgressGovernance.VerifyBeforeDispatch(preview, settings, approval);
+        if (!check.Allowed)
         {
-            document.ExternalCallState = ExternalCallState.BlockedByPolicy;
-            document.ExternalCallRule = appliedPolicy.ToString();
-            AddAuditLog(document.Id, "FrontierEscalationBlocked", "Warning",
-                "Frontier escalation was requested/recommended but BLOCKED by LocalOnly data-egress policy. Zero data left the network.",
-                dataLeftNetwork: false,
-                new { policy = appliedPolicy.ToString(), externalCallState = document.ExternalCallState.ToString() });
-            return;
+            if (appliedPolicy == DataEgressPolicy.LocalOnly)
+            {
+                document.ExternalCallState = ExternalCallState.BlockedByPolicy;
+                document.ExternalCallRule = appliedPolicy.ToString();
+                AddAuditLog(document.Id, "FrontierEscalationBlocked", "Warning",
+                    "Frontier escalation was requested but BLOCKED by LocalOnly data-egress policy. Zero data left the network.",
+                    dataLeftNetwork: false,
+                    new { policy = appliedPolicy.ToString(), externalCallState = document.ExternalCallState.ToString(), actor = approval.ApprovedBy },
+                    actor: approval.ApprovedBy);
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+            else if (!settings.FrontierEnabled || string.IsNullOrWhiteSpace(settings.FrontierApiKey))
+            {
+                document.ExternalCallState = ExternalCallState.BlockedByPolicy;
+                AddAuditLog(document.Id, "FrontierEscalationSkipped", "Warning",
+                    "Frontier escalation skipped because Frontier LLM is disabled or API key is not configured.",
+                    dataLeftNetwork: false,
+                    new { frontierEnabled = settings.FrontierEnabled, actor = approval.ApprovedBy },
+                    actor: approval.ApprovedBy);
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+
+            return new FrontierEscalationResult(false, check.DenialReason, preview, document);
         }
 
-        if (!settings.FrontierEnabled || string.IsNullOrWhiteSpace(settings.FrontierApiKey))
-        {
-            document.ExternalCallState = ExternalCallState.BlockedByPolicy;
-            AddAuditLog(document.Id, "FrontierEscalationSkipped", "Warning",
-                "Frontier escalation skipped because Frontier LLM is disabled or API key is not configured.",
-                dataLeftNetwork: false,
-                new { frontierEnabled = settings.FrontierEnabled });
-            return;
-        }
+        AddAuditLog(document.Id, "FrontierTransferApproved", "Warning",
+            $"'{approval.ApprovedBy}' approved {appliedPolicy} Frontier transfer (digest={preview.ContentDigest[..12]}..., policy={preview.PolicyVersion}).",
+            dataLeftNetwork: false,
+            new
+            {
+                preview.ContentDigest,
+                preview.PolicyVersion,
+                effectivePolicy = appliedPolicy.ToString(),
+                actor = approval.ApprovedBy,
+                approvedAtUtc = approval.ApprovedAtUtc
+            },
+            actor: approval.ApprovedBy);
 
         var redact = appliedPolicy == DataEgressPolicy.RedactedFrontier;
+        var localVerdict = $"complianceStatus={document.ComplianceStatus}, riskLevel={document.RiskLevel}";
         string frontierPrompt;
-        string? contentDigest = null;
 
         if (redact)
         {
             // G2: In RedactedFrontier mode, send ONLY the strictly allowlisted structured package.
             // Never include raw PDF text, free-text notes, summaries, or person names.
-            var preview = FrontierEgressGovernance.BuildRedactedPreview(document, settings, appliedPolicy);
-            contentDigest = preview.ContentDigest;
             frontierPrompt = $"""
                 Egress Mode: {appliedPolicy} (Allowlisted Structured Fields Only)
                 Local Audit Result:
@@ -464,14 +541,20 @@ public sealed class InsuranceDocumentWorkflow(
                 Egress Mode: {appliedPolicy}
                 Local Audit Result:
                 {localVerdict}
-                {localAuditRaw}
 
                 Document Content:
                 <{tag}>
-                {document.ExtractedText}
+                {preview.RawText}
                 </{tag}>
                 """;
         }
+
+        var maxDbStep = await dbContext.AgentSteps
+            .Where(s => s.InsuranceDocumentId == document.Id)
+            .Select(s => (int?)s.StepOrder)
+            .MaxAsync(cancellationToken) ?? 0;
+        var maxLoadedStep = document.AgentSteps.Count > 0 ? document.AgentSteps.Max(s => s.StepOrder) : 0;
+        var stepOrder = Math.Max(maxDbStep, maxLoadedStep) + 1;
 
         var requestId = Guid.NewGuid().ToString("N");
         AgentStepLog frontierStep;
@@ -485,6 +568,7 @@ public sealed class InsuranceDocumentWorkflow(
 
             // G4: Mark DispatchedUncertain BEFORE the network call so a timeout or crash
             // is never miscounted as local processing and never displayed as a succeeded reply.
+            document.AppliedEgressPolicy = appliedPolicy;
             document.DataLeftNetwork = true;
             document.ExternalCallState = ExternalCallState.DispatchedUncertain;
             document.ExternalCallRequestId = requestId;
@@ -494,10 +578,13 @@ public sealed class InsuranceDocumentWorkflow(
             AddAuditLog(document.Id, "FrontierCallAttempted", "Warning",
                 $"Dispatching external call {requestId} to '{settings.FrontierModel}' under policy '{appliedPolicy}'.",
                 dataLeftNetwork: true,
-                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), contentDigest });
+                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), contentDigest = preview.ContentDigest, actor = approval.ApprovedBy },
+                actor: approval.ApprovedBy);
 
-            (frontierStep, frontierRaw) = await ExecuteAgentStepAsync(
-                document,
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            var frontierResult = await ExecuteAgentStepAsync(
+                document.Id,
                 stepOrder: stepOrder,
                 agent: frontierAgent,
                 prompt: frontierPrompt,
@@ -505,6 +592,14 @@ public sealed class InsuranceDocumentWorkflow(
                 modelName: settings.FrontierModel,
                 dataLeftNetwork: true,
                 cancellationToken);
+            document.AgentSteps.Add(frontierResult.Step);
+            if (frontierResult.Exception is not null)
+            {
+                ExceptionDispatchInfo.Throw(frontierResult.Exception);
+            }
+
+            frontierStep = frontierResult.Step;
+            frontierRaw = frontierResult.RawOutput;
         }
         catch (Exception ex)
         {
@@ -516,8 +611,10 @@ public sealed class InsuranceDocumentWorkflow(
             AddAuditLog(document.Id, "FrontierCallUncertain", "Error",
                 $"External call {requestId} to '{settings.FrontierModel}' did not complete cleanly: {ex.Message}",
                 dataLeftNetwork: true,
-                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), error = ex.Message });
-            return;
+                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), error = ex.Message, actor = approval.ApprovedBy },
+                actor: approval.ApprovedBy);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return new FrontierEscalationResult(true, null, preview, document);
         }
 
         var frontierValidation = AgentOutputValidators.ValidateFrontierEscalation(frontierRaw);
@@ -538,7 +635,8 @@ public sealed class InsuranceDocumentWorkflow(
             AddAuditLog(document.Id, "FrontierEscalationExecuted", "Warning",
                 $"External call {requestId} succeeded with '{settings.FrontierModel}' under policy '{appliedPolicy}'.",
                 dataLeftNetwork: true,
-                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), contentDigest, piiRedacted = redact });
+                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), contentDigest = preview.ContentDigest, piiRedacted = redact, actor = approval.ApprovedBy },
+                actor: approval.ApprovedBy);
         }
         else
         {
@@ -551,8 +649,12 @@ public sealed class InsuranceDocumentWorkflow(
             AddAuditLog(document.Id, "FrontierOutputInvalid", "Warning",
                 $"External call {requestId} returned an invalid response for '{document.FileName}'; local risk '{document.RiskLevel}' was preserved.",
                 dataLeftNetwork: true,
-                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), errors = frontierValidation.Errors });
+                new { requestId, model = settings.FrontierModel, policyRule = appliedPolicy.ToString(), errors = frontierValidation.Errors, actor = approval.ApprovedBy },
+                actor: approval.ApprovedBy);
         }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return new FrontierEscalationResult(true, null, preview, document);
     }
 
     /// <summary>Today's date in Turkey; UTC when the host has no time-zone data.</summary>
@@ -622,8 +724,13 @@ public sealed class InsuranceDocumentWorkflow(
         document.FindingsJson = JsonSerializer.Serialize(flags.Concat(findings));
     }
 
-    private static async Task<(AgentStepLog Step, string RawOutput)> ExecuteAgentStepAsync(
-        InsuranceDocument document,
+    private sealed record AgentStepExecutionResult(
+        AgentStepLog Step,
+        string RawOutput,
+        Exception? Exception);
+
+    private static async Task<AgentStepExecutionResult> ExecuteAgentStepAsync(
+        Guid documentId,
         int stepOrder,
         AIAgent agent,
         string prompt,
@@ -635,7 +742,7 @@ public sealed class InsuranceDocumentWorkflow(
         var sw = Stopwatch.StartNew();
         var step = new AgentStepLog
         {
-            InsuranceDocumentId = document.Id,
+            InsuranceDocumentId = documentId,
             StepOrder = stepOrder,
             AgentName = agent.Name ?? $"Agent-{stepOrder}",
             ExecutionTarget = target,
@@ -653,7 +760,7 @@ public sealed class InsuranceDocumentWorkflow(
             step.DurationMs = sw.ElapsedMilliseconds;
             step.Succeeded = true;
             step.OutputJson = rawText;
-            return (step, rawText);
+            return new AgentStepExecutionResult(step, rawText, null);
         }
         catch (Exception ex)
         {
@@ -663,21 +770,18 @@ public sealed class InsuranceDocumentWorkflow(
             step.OutputValid = false;
             step.ErrorMessage = ex.Message;
             step.OutputJson = JsonSerializer.Serialize(new { error = ex.Message });
-            throw;
-        }
-        finally
-        {
-            document.AgentSteps.Add(step);
+            return new AgentStepExecutionResult(step, string.Empty, ex);
         }
     }
 
-    private void AddAuditLog(Guid? docId, string eventType, string severity, string message, bool dataLeftNetwork, object metadata)
+    private void AddAuditLog(Guid? docId, string eventType, string severity, string message, bool dataLeftNetwork, object metadata, string? actor = null)
     {
         dbContext.AuditLogs.Add(new AuditLog
         {
             DocumentId = docId,
             EventType = eventType,
             Severity = severity,
+            Actor = actor,
             Message = GovernanceRules.Truncate(message, 1000)!,
             DataLeftNetwork = dataLeftNetwork,
             MetadataJson = JsonSerializer.Serialize(metadata),

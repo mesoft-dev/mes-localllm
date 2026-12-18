@@ -12,6 +12,7 @@ using MesLocalLlm.Infrastructure.Data;
 using Microsoft.Agents.AI;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace MesLocalLlm.Agents.Workflows;
 
@@ -25,8 +26,11 @@ public sealed partial class ScenarioCaseWorkflow(
     IScenarioRegistry scenarioRegistry,
     ISettingsService settingsService,
     ILlmChatClientFactory clientFactory,
-    ILogger<ScenarioCaseWorkflow> logger) : IDocumentWorkflow
+    ILogger<ScenarioCaseWorkflow> logger,
+    IOptions<LlmConcurrencyOptions>? concurrencyOptions = null) : IDocumentWorkflow
 {
+    private readonly int _maxConcurrentCalls =
+        (concurrencyOptions?.Value ?? new LlmConcurrencyOptions()).EffectiveMaxConcurrentCalls;
     [GeneratedRegex(@"^--- Page (\d+) ---\s*$", RegexOptions.Multiline | RegexOptions.Compiled)]
     private static partial Regex PageMarkerRegex();
 
@@ -36,6 +40,7 @@ public sealed partial class ScenarioCaseWorkflow(
         CancellationToken cancellationToken = default)
     {
         var reviewCase = await db.Cases
+            .AsSplitQuery()
             .Include(c => c.Documents.OrderBy(d => d.DisplayOrder))
             .ThenInclude(cd => cd.Document)
             .Include(c => c.FieldEvidences)
@@ -92,7 +97,7 @@ public sealed partial class ScenarioCaseWorkflow(
                 reviewCase.RuleResults.Clear();
             }
 
-            var newEvidences = new List<CaseFieldEvidence>();
+            var extractionItems = new List<(CaseDocument Attached, InsuranceDocument Document, ScenarioRoleDefinition RoleDef, List<ScenarioFieldDefinition> RoleFields)>();
 
             foreach (var attached in reviewCase.Documents.OrderBy(d => d.DisplayOrder))
             {
@@ -112,17 +117,52 @@ public sealed partial class ScenarioCaseWorkflow(
                     continue;
                 }
 
-                var extracted = await ExtractRoleEvidencesAsync(
-                    reviewCase.Id,
-                    attached,
-                    attached.Document,
-                    scenario,
-                    roleDef,
-                    roleFields,
-                    localClient,
-                    cancellationToken);
+                extractionItems.Add((attached, attached.Document, roleDef, roleFields));
+            }
 
-                newEvidences.AddRange(extracted);
+            var extractedByDocument = new List<CaseFieldEvidence>[extractionItems.Count];
+            if (extractionItems.Count > 0)
+            {
+                using var semaphore = new SemaphoreSlim(_maxConcurrentCalls, _maxConcurrentCalls);
+                var extractionTasks = new Task[extractionItems.Count];
+
+                for (var i = 0; i < extractionItems.Count; i++)
+                {
+                    var docIndex = i;
+                    var item = extractionItems[docIndex];
+                    extractionTasks[docIndex] = ExtractDocumentWithConcurrencyLimitAsync(docIndex, item);
+                }
+
+                await Task.WhenAll(extractionTasks);
+
+                async Task ExtractDocumentWithConcurrencyLimitAsync(
+                    int docIndex,
+                    (CaseDocument Attached, InsuranceDocument Document, ScenarioRoleDefinition RoleDef, List<ScenarioFieldDefinition> RoleFields) item)
+                {
+                    await semaphore.WaitAsync(cancellationToken);
+                    try
+                    {
+                        extractedByDocument[docIndex] = await ExtractRoleEvidencesAsync(
+                            reviewCase.Id,
+                            item.Attached,
+                            item.Document,
+                            scenario,
+                            item.RoleDef,
+                            item.RoleFields,
+                            localClient,
+                            cancellationToken);
+                    }
+                    finally
+                    {
+                        semaphore.Release();
+                    }
+                }
+            }
+
+            var newEvidences = new List<CaseFieldEvidence>();
+            for (var i = 0; i < extractedByDocument.Length; i++)
+            {
+                newEvidences.AddRange(extractedByDocument[i]);
             }
 
             var ruleResults = ScenarioRuleEngine.Evaluate(reviewCase.Id, scenario, newEvidences);
@@ -200,8 +240,7 @@ public sealed partial class ScenarioCaseWorkflow(
         }
 
         var reviewCase = await db.Cases
-            .Include(c => c.Documents.OrderBy(d => d.DisplayOrder))
-            .ThenInclude(cd => cd.Document)
+            .AsSplitQuery()
             .Include(c => c.FieldEvidences)
             .Include(c => c.RuleResults)
             .Include(c => c.FieldRevisions)
